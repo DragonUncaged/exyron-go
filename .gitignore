@@ -1,0 +1,17 @@
+# Binaries and build output
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Go workspace and coverage
+go.work
+go.work.sum
+coverage.*
+*.prof
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
