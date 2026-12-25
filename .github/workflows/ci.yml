@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+# Every step runs in each folder that has a go.mod, so a new module needs no edit here.
+jobs:
+  test:
+    name: Test on Go ${{ matrix.go }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two versions that the Go team supports
+        go: ['1.26', '1.27']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+          cache-dependency-path: '**/go.mod'
+      - name: Find the modules
+        run: echo "MODULES=$(git ls-files go.mod '**/go.mod' | xargs -n1 dirname | xargs)" >> "$GITHUB_ENV"
+      - name: Build
+        run: for module in $MODULES; do go -C "$module" build ./...; done
+      - name: Vet
+        run: for module in $MODULES; do go -C "$module" vet ./...; done
+      - name: Test
+        run: for module in $MODULES; do go -C "$module" test -race ./...; done
+
+  check:
+    name: Lint, vulnerabilities, tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache-dependency-path: '**/go.mod'
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          install-only: true
+      - name: Find the modules
+        run: echo "MODULES=$(git ls-files go.mod '**/go.mod' | xargs -n1 dirname | xargs)" >> "$GITHUB_ENV"
+      - name: Lint
+        run: for module in $MODULES; do (cd "$module" && golangci-lint run); done
+      - name: Look for known vulnerabilities
+        run: for module in $MODULES; do go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -C "$module" ./...; done
+      - name: Check that go.mod is tidy
+        run: for module in $MODULES; do go -C "$module" mod tidy -diff; done

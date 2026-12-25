@@ -1,0 +1,32 @@
+# Each linter is here for a rule the project keeps. Nothing else is switched on.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - contextcheck # a context is passed on, not replaced
+    - errcheck # no error is dropped
+    - errorlint # errors are wrapped with %w and tested with errors.Is and errors.As
+    - exhaustive # a switch over job states handles every state
+    - gochecknoglobals # no global state
+    - gochecknoinits # no init functions
+    - gocritic # code that is wrong or slow in ways the compiler accepts
+    - gosec # unsafe commands, paths, randomness and TLS settings
+    - govet # locks that are copied, wrong format strings, lost cancel functions
+    - noctx # calls that can block take a context
+    - revive # every exported name is documented
+    - staticcheck # bugs, and names that are deprecated
+  settings:
+    revive:
+      rules:
+        - name: context-as-argument
+        - name: exported
+        - name: package-comments
+
+formatters:
+  enable:
+    - gofumpt # one format
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
