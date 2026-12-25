@@ -1,0 +1,302 @@
+[
+  {
+    "backoff": "fixed",
+    "attempt": 1,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 2,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 3,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 4,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 9,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 10,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 301,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "attempt": 2000,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 1,
+    "delay": 250
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 2,
+    "delay": 250
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 5,
+    "delay": 250
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 6,
+    "delay": 250
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 5000,
+    "backoffCap": 1000,
+    "attempt": 1,
+    "delay": 1000
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 0,
+    "attempt": 3,
+    "delay": 0
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 1000,
+    "backoffCap": 0,
+    "attempt": 3,
+    "delay": 0
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 0.5,
+    "attempt": 1,
+    "delay": 1
+  },
+  {
+    "backoff": "fixed",
+    "backoffBase": 0.5,
+    "attempt": 3,
+    "delay": 1
+  },
+  {
+    "backoff": "linear",
+    "attempt": 1,
+    "delay": 1000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 2,
+    "delay": 2000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 3,
+    "delay": 3000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 4,
+    "delay": 4000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 9,
+    "delay": 9000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 10,
+    "delay": 10000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 301,
+    "delay": 300000
+  },
+  {
+    "backoff": "linear",
+    "attempt": 2000,
+    "delay": 300000
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 1,
+    "delay": 250
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 2,
+    "delay": 500
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 5,
+    "delay": 1250
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 6,
+    "delay": 1500
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 5000,
+    "backoffCap": 1000,
+    "attempt": 1,
+    "delay": 1000
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 0,
+    "attempt": 3,
+    "delay": 0
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 1000,
+    "backoffCap": 0,
+    "attempt": 3,
+    "delay": 0
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 0.5,
+    "attempt": 1,
+    "delay": 1
+  },
+  {
+    "backoff": "linear",
+    "backoffBase": 0.5,
+    "attempt": 3,
+    "delay": 2
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 1,
+    "delay": 1000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 2,
+    "delay": 2000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 3,
+    "delay": 4000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 4,
+    "delay": 8000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 9,
+    "delay": 256000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 10,
+    "delay": 300000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 301,
+    "delay": 300000
+  },
+  {
+    "backoff": "exponential",
+    "attempt": 2000,
+    "delay": 300000
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 1,
+    "delay": 250
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 2,
+    "delay": 500
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 5,
+    "delay": 4000
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 250,
+    "backoffCap": 4000,
+    "attempt": 6,
+    "delay": 4000
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 5000,
+    "backoffCap": 1000,
+    "attempt": 1,
+    "delay": 1000
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 0,
+    "attempt": 3,
+    "delay": 0
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 1000,
+    "backoffCap": 0,
+    "attempt": 3,
+    "delay": 0
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 0.5,
+    "attempt": 1,
+    "delay": 1
+  },
+  {
+    "backoff": "exponential",
+    "backoffBase": 0.5,
+    "attempt": 3,
+    "delay": 2
+  }
+]

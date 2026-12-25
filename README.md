@@ -2,8 +2,37 @@
 
 Go version of the Exyron job queue. It is being built to share queues with the Node version, so that a job added from one can be run by the other.
 
-Status: early work in progress. Nothing here is released yet.
+Status: early work in progress. The package exports nothing yet, and nothing is released.
+
+## Build and test
+
+You need Go 1.26 or later. An older Go fetches the right version by itself, unless `GOTOOLCHAIN` is set to `local`.
+
+```sh
+go build ./...
+go test -race ./...
+golangci-lint run
+```
+
+The tests need no database. The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
+
+## The storage format
+
+`spec/` holds the format in which jobs are stored, and is what lets the two versions share a queue. `spec/FORMAT.md` describes it. The Redis scripts, the SQL schemas and the test data beside it are part of it.
+
+These files are a copy. They are edited only in the Node project. `spec/MANIFEST` lists the commit they come from and a SHA-256 for each file, and a test fails when a file does not match it. The Go files in `spec/` belong to this project and are not in the manifest.
+
+To renew the copy, check out the wanted commit of the Node project and run this from the root of this repository:
+
+```sh
+go run ./internal/specsync <path to the Node project>
+```
+
+It refuses to run while that project has uncommitted changes under `spec/`. If the version of the format changed, a test fails until `Major` and `Minor` in `spec/spec.go` are changed too.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT, with two notices:
+
+- `LICENSE` covers the Go code and everything else that is not named below.
+- `spec/LICENSE` is the licence of the Node project. It covers the files that are listed in `spec/MANIFEST`.
