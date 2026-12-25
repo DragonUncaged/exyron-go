@@ -1434,6 +1434,100 @@
     }
   },
   {
+    "name": "a NUL character in the name",
+    "job": {
+      "id": "01KE0000000000000000000000",
+      "queue": "mail",
+      "name": "a\u0000b",
+      "payload": {
+        "to": "a@example.com",
+        "count": 2
+      },
+      "priority": 0,
+      "maxRetries": 3,
+      "attempt": 1,
+      "backoff": "exponential",
+      "timeout": 30000,
+      "status": "pending",
+      "createdAt": "2026-01-02T03:04:05.678Z",
+      "meta": {}
+    },
+    "steps": [
+      {
+        "do": "enqueue"
+      }
+    ],
+    "stored": {
+      "redis": {
+        "_arrival": "0000000000000000001",
+        "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "attempt": "1",
+        "completed_at": "",
+        "completion_token": "",
+        "created_at": "2026-01-02T03:04:05.678Z",
+        "id": "01KE0000000000000000000000",
+        "max_retries": "3",
+        "name": "a\u0000b",
+        "payload": "{\"to\":\"a@example.com\",\"count\":2}",
+        "priority": "0",
+        "queue": "mail",
+        "started_at": "",
+        "status": "pending"
+      },
+      "postgres": null,
+      "sqlite": {
+        "id": "01KE0000000000000000000000",
+        "queue": "mail",
+        "name": "a\u0000b",
+        "payload": "{\"to\":\"a@example.com\",\"count\":2}",
+        "status": "pending",
+        "priority": 0,
+        "tenant_id": null,
+        "idempotency_key": null,
+        "schema_version": null,
+        "max_retries": 3,
+        "attempt": 1,
+        "backoff": "exponential",
+        "backoff_base": null,
+        "backoff_cap": null,
+        "backoff_jitter": null,
+        "timeout": 30000,
+        "workflow_id": null,
+        "step_id": null,
+        "parent_job_id": null,
+        "trace_id": null,
+        "span_id": null,
+        "run_at": null,
+        "cron": null,
+        "deadline": null,
+        "result": null,
+        "error": null,
+        "meta": "{}",
+        "completion_token": null,
+        "created_at": "2026-01-02T03:04:05.678Z",
+        "started_at": null,
+        "completed_at": null
+      }
+    },
+    "read": {
+      "id": "01KE0000000000000000000000",
+      "queue": "mail",
+      "name": "a\u0000b",
+      "payload": {
+        "to": "a@example.com",
+        "count": 2
+      },
+      "status": "pending",
+      "priority": 0,
+      "maxRetries": 3,
+      "attempt": 1,
+      "backoff": "exponential",
+      "timeout": 30000,
+      "meta": {},
+      "createdAt": "2026-01-02T03:04:05.678Z"
+    }
+  },
+  {
     "name": "negative priority",
     "job": {
       "id": "01KE0000000000000000000000",
