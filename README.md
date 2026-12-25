@@ -2,7 +2,7 @@
 
 Go version of the Exyron job queue. It is being built to share queues with the Node version, so that a job added from one can be run by the other.
 
-Status: early work in progress. The package exports nothing yet, and nothing is released.
+Status: early work in progress. The job itself exists, with its stored form on Redis and the rules for retries. There is no storage, client or worker yet, so it cannot add or run jobs, and nothing is released.
 
 ## Build and test
 
@@ -14,7 +14,7 @@ go test -race ./...
 golangci-lint run
 ```
 
-The tests need no database. The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
+The tests need no database. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
 
 ## The storage format
 
