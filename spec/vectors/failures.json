@@ -1,0 +1,357 @@
+[
+  {
+    "name": "first of three runs",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "second of three runs",
+    "attempt": 2,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "last of three runs",
+    "attempt": 3,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "past the last run",
+    "attempt": 4,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "a single run",
+    "attempt": 1,
+    "maxRetries": 1,
+    "event": {
+      "kind": "throw",
+      "message": "boom"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "no runs allowed",
+    "attempt": 1,
+    "maxRetries": 0,
+    "event": {
+      "kind": "throw",
+      "message": "boom"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "category transient",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom",
+      "category": "transient"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "category rate-limit",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom",
+      "category": "rate-limit"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "category unknown",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom",
+      "category": "unknown"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "category validation",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom",
+      "category": "validation"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "category fatal",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom",
+      "category": "fatal"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "category another",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "boom",
+      "category": "another"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "boom"
+    }
+  },
+  {
+    "name": "no category, message \"connect ECONNREFUSED\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "connect ECONNREFUSED"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "connect ECONNREFUSED"
+    }
+  },
+  {
+    "name": "no category, message \"ECONNRESET\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "ECONNRESET"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "ECONNRESET"
+    }
+  },
+  {
+    "name": "no category, message \"Rate limit reached\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "Rate limit reached"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "Rate limit reached"
+    }
+  },
+  {
+    "name": "no category, message \"Request TIMEOUT\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "Request TIMEOUT"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "Request TIMEOUT"
+    }
+  },
+  {
+    "name": "no category, message \"Invalid address\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "Invalid address"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "Invalid address"
+    }
+  },
+  {
+    "name": "no category, message \"Validation failed\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "Validation failed"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "Validation failed"
+    }
+  },
+  {
+    "name": "no category, message \"timeout while checking an invalid address\"",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "timeout while checking an invalid address"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "timeout while checking an invalid address"
+    }
+  },
+  {
+    "name": "the category goes before the message",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": "Invalid address",
+      "category": "transient"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": "Invalid address"
+    }
+  },
+  {
+    "name": "a message of empty text",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "throw",
+      "message": ""
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 5000,
+      "reason": ""
+    }
+  },
+  {
+    "name": "no handler for the job",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "no handler"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "No handler registered for job \"mail.send\""
+    }
+  },
+  {
+    "name": "the handler asks for the dead letters",
+    "attempt": 1,
+    "maxRetries": 3,
+    "event": {
+      "kind": "dead letter",
+      "reason": "not wanted"
+    },
+    "decision": {
+      "outcome": "dead",
+      "reason": "not wanted"
+    }
+  },
+  {
+    "name": "the handler asks for another run",
+    "attempt": 3,
+    "maxRetries": 3,
+    "event": {
+      "kind": "requeue"
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 0
+    }
+  },
+  {
+    "name": "the handler asks for another run later",
+    "attempt": 3,
+    "maxRetries": 3,
+    "event": {
+      "kind": "requeue",
+      "delay": 700
+    },
+    "decision": {
+      "outcome": "retry",
+      "delay": 700
+    }
+  },
+  {
+    "name": "a dead job is purged",
+    "status": "dead",
+    "attempt": 3,
+    "maxRetries": 3,
+    "event": {
+      "kind": "purge"
+    },
+    "decision": {
+      "outcome": "fail"
+    }
+  }
+]

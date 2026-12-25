@@ -1,0 +1,2 @@
+# The storage format is compared byte for byte
+spec/** -text
