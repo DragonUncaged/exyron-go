@@ -30,27 +30,12 @@ local function add_ordered(priority_key, priority, arrival, id)
   redis.call('ZADD', priority_key, string.format('%.17g', -priority), ordered_member(arrival, id))
 end
 
-local function remove_previous_ready(ready_key, priority_key, id, previous)
-  if previous[1] and previous[2] == 'pending' and not previous[3] then
-    local removed = redis.call('ZREM', priority_key, ordered_member(previous[1], id))
-    if removed == 0 then redis.call('LREM', ready_key, 0, id) end
-  end
+local function leave_ready(queue_prefix, id, arrival)
+  return redis.call('ZREM', queue_prefix .. ':priority', ordered_member(arrival, id)) > 0
+    or redis.call('LREM', queue_prefix .. ':ready', 0, id) > 0
 end
 
-local function leave_scheduled(hash_key, scheduled_key, member)
-  if member then
-    redis.call('ZREM', scheduled_key, member)
-    redis.call('HDEL', hash_key, '_scheduled_member')
-  end
-end
-
-local function arrive(hash_key, seq_key, ready_key, priority_key, priority, id, scheduled_key)
-  local previous = redis.call('HMGET', hash_key, '_arrival', 'status', '_scheduled_member')
-  local arrival = next_arrival(seq_key)
-  require_type(ready_key, 'list')
-  require_type(priority_key, 'zset')
-  if scheduled_key then leave_scheduled(hash_key, scheduled_key, previous[3]) end
-  remove_previous_ready(ready_key, priority_key, id, previous)
+local function arrive(hash_key, ready_key, priority_key, priority, id, arrival)
   if priority == 0 then
     redis.call('LPUSH', ready_key, id)
   else
@@ -59,12 +44,7 @@ local function arrive(hash_key, seq_key, ready_key, priority_key, priority, id, 
   redis.call('HSET', hash_key, '_arrival', arrival)
 end
 
-
-local function replaced_dead_key(prefix, previous)
-  if previous[2] == 'dead' and previous[4] then return prefix .. previous[4] .. ':dead' end
-end
-
-local hash_prefix, seq_key, ready_key, priority_key, scheduled_key, queues_key, prefix = unpack(KEYS)
+local hash_prefix, seq_key, ready_key, priority_key, queues_key = unpack(KEYS)
 local field_count = tonumber(ARGV[1])
 local stride = field_count + 2
 local count = (#ARGV - field_count - 1) / stride
@@ -88,13 +68,6 @@ local high = tonumber(string.sub(last, 1, -10)) or 0
 local low = tonumber(string.sub(last, -9)) - count
 local ready = {}
 local ordered = {}
-
-local function flush()
-  if #ready > 0 then redis.call('LPUSH', ready_key, unpack(ready)) end
-  if #ordered > 0 then redis.call('ZADD', priority_key, unpack(ordered)) end
-  ready, ordered = {}, {}
-end
-
 local failures = {}
 for i = field_count + 2, #ARGV, stride do
   local id = ARGV[i]
@@ -109,29 +82,13 @@ for i = field_count + 2, #ARGV, stride do
     arrival = string.format('%010d%09d', high, low)
   end
 
-  local previous, dead_key, wrong
-  if kind == 'hash' then
-    flush()
-    previous = redis.call('HMGET', key, '_arrival', 'status', '_scheduled_member', 'queue')
-    dead_key = replaced_dead_key(prefix, previous)
-    local dead_kind = dead_key and redis.call('TYPE', dead_key).ok
-    if dead_kind and dead_kind ~= 'zset' and dead_kind ~= 'none' then wrong = dead_key .. ' must be a zset' end
-  elseif kind ~= 'none' then
-    wrong = key .. ' must be a hash'
-  end
-
-  if wrong then
-    table.insert(failures, id)
-    table.insert(failures, 'WRONGTYPE ' .. wrong)
+  if kind ~= 'none' then
+    table.insert(failures, (i - field_count - 2) / stride + 1)
+    table.insert(failures, kind == 'hash' and 'EXISTS' or 'WRONGTYPE ' .. key .. ' must be a hash')
   else
     fields[2] = arrival
     for j = 1, field_count do fields[2 * j + 2] = ARGV[i + j + 1] end
     redis.call('HSET', key, unpack(fields))
-    if previous then
-      leave_scheduled(key, scheduled_key, previous[3])
-      remove_previous_ready(ready_key, priority_key, id, previous)
-      if dead_key then redis.call('ZREM', dead_key, id) end
-    end
     if priority == 0 then
       table.insert(ready, id)
     else
@@ -140,5 +97,6 @@ for i = field_count + 2, #ARGV, stride do
     end
   end
 end
-flush()
+if #ready > 0 then redis.call('LPUSH', ready_key, unpack(ready)) end
+if #ordered > 0 then redis.call('ZADD', priority_key, unpack(ordered)) end
 return failures

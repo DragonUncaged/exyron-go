@@ -37,27 +37,12 @@ local function add_ordered(priority_key, priority, arrival, id)
   redis.call('ZADD', priority_key, string.format('%.17g', -priority), ordered_member(arrival, id))
 end
 
-local function remove_previous_ready(ready_key, priority_key, id, previous)
-  if previous[1] and previous[2] == 'pending' and not previous[3] then
-    local removed = redis.call('ZREM', priority_key, ordered_member(previous[1], id))
-    if removed == 0 then redis.call('LREM', ready_key, 0, id) end
-  end
+local function leave_ready(queue_prefix, id, arrival)
+  return redis.call('ZREM', queue_prefix .. ':priority', ordered_member(arrival, id)) > 0
+    or redis.call('LREM', queue_prefix .. ':ready', 0, id) > 0
 end
 
-local function leave_scheduled(hash_key, scheduled_key, member)
-  if member then
-    redis.call('ZREM', scheduled_key, member)
-    redis.call('HDEL', hash_key, '_scheduled_member')
-  end
-end
-
-local function arrive(hash_key, seq_key, ready_key, priority_key, priority, id, scheduled_key)
-  local previous = redis.call('HMGET', hash_key, '_arrival', 'status', '_scheduled_member')
-  local arrival = next_arrival(seq_key)
-  require_type(ready_key, 'list')
-  require_type(priority_key, 'zset')
-  if scheduled_key then leave_scheduled(hash_key, scheduled_key, previous[3]) end
-  remove_previous_ready(ready_key, priority_key, id, previous)
+local function arrive(hash_key, ready_key, priority_key, priority, id, arrival)
   if priority == 0 then
     redis.call('LPUSH', ready_key, id)
   else
@@ -66,36 +51,28 @@ local function arrive(hash_key, seq_key, ready_key, priority_key, priority, id, 
   redis.call('HSET', hash_key, '_arrival', arrival)
 end
 
+local run_at = mode == 'requeue' and delay_ms > 0 and string.format('%.0f', now_ms + delay_ms) or ''
 
-
-local function replaced_dead_key(prefix, previous)
-  if previous[2] == 'dead' and previous[4] then return prefix .. previous[4] .. ':dead' end
-end
-
-local function schedule(hash_key, scheduled_key, seq_key, prefix, run_at, id, replacing)
-  local previous = redis.call('HMGET', hash_key, '_arrival', 'status', '_scheduled_member', 'queue')
-  local dead_key = replacing and replaced_dead_key(prefix, previous)
-  if dead_key then require_type(dead_key, 'zset') end
-  local member = ordered_member(next_arrival(seq_key), id)
-  redis.call('ZADD', scheduled_key, run_at, member)
-  if previous[3] then
-    redis.call('ZREM', scheduled_key, previous[3])
-  elseif previous[4] then
-    local queue_prefix = prefix .. previous[4]
-    remove_previous_ready(queue_prefix .. ':ready', queue_prefix .. ':priority', id, previous)
+local function applied_before(job, token)
+  if token == '' or job[3] ~= token then return false end
+  local stored = redis.call('HMGET', hash_key, 'error', 'run_at')
+  if mode == 'requeue' then
+    return job[2] == 'pending' and stored[2] == run_at and (error_json == '' or stored[1] == error_json)
   end
-  redis.call('HSET', hash_key, '_scheduled_member', member)
-  return dead_key
+  return job[2] == (mode == 'dead' and 'dead' or 'failed') and stored[1] == error_json
 end
-
 
 local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token', '_arrival', '_scheduled_member')
 if not job[1] then return 0 end
 local token = ARGV[7]
-if token and (token == '' or job[2] ~= 'active' or job[3] ~= token) then return 0 end
-if ARGV[6] and ARGV[6] ~= '' then
+local statuses = ARGV[6]
+if not token and (not statuses or statuses == '') then return 0 end
+if token and (job[2] ~= 'active' or (job[3] or '') ~= token) then
+  return applied_before(job, token) and 2 or 0
+end
+if statuses and statuses ~= '' then
   local matches = false
-  for _, status in ipairs(cjson.decode(ARGV[6])) do
+  for _, status in ipairs(cjson.decode(statuses)) do
     if status == job[2] then matches = true break end
   end
   if not matches then return 0 end
@@ -109,11 +86,33 @@ local dead_key = queue_prefix .. ':dead'
 local leaving_dead = job[2] == 'dead' and mode ~= 'dead'
 if leaving_dead or mode == 'dead' then require_type(dead_key, 'zset') end
 
+local ready_key = queue_prefix .. ':ready'
+local priority_key = queue_prefix .. ':priority'
+local processing_key = queue_prefix .. ':processing'
+local scheduled_key = prefix .. 'scheduled'
+local waiting = job[4] and not job[5] and (job[2] == 'pending' or job[2] == 'scheduled')
+if job[5] then require_type(scheduled_key, 'zset') end
+if waiting then
+  require_type(ready_key, 'list')
+  require_type(priority_key, 'zset')
+  require_type(processing_key, 'list')
+end
+
+local function leave_waiting()
+  if job[5] then
+    redis.call('ZREM', scheduled_key, job[5])
+    redis.call('HDEL', hash_key, '_scheduled_member')
+  elseif waiting and not leave_ready(queue_prefix, job_id, job[4]) then
+    redis.call('LREM', processing_key, 0, job_id)
+  end
+end
+
 if mode == 'dead' then
   require_type(queue_prefix .. ':events:stream', 'stream')
   local ts = redis.call('TIME')[1]
   local event = cjson.encode({event='failed', jobId=job_id, error=error_json, ts=ts})
   redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
+  leave_waiting()
   redis.call('ZADD', dead_key, now_ms, job_id)
   redis.call('HSET', hash_key, 'status', 'dead', 'error', error_json)
   redis.call('ZREM', active_key, job_id)
@@ -122,6 +121,7 @@ if mode == 'dead' then
 end
 
 if mode == 'fail' then
+  leave_waiting()
   redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json)
   if leaving_dead then redis.call('ZREM', dead_key, job_id) end
   redis.call('ZREM', active_key, job_id)
@@ -130,25 +130,22 @@ end
 
 local attempt = tonumber(redis.call('HGET', hash_key, 'attempt') or '1') + 1
 local priority = job_priority(redis.call('HGET', hash_key, 'priority'))
-local ready_key = queue_prefix .. ':ready'
-local priority_key = queue_prefix .. ':priority'
-local scheduled_key = prefix .. 'scheduled'
-local run_at = ''
 if delay_ms > 0 then
+  local seq_key = prefix .. 'scheduled-seq'
   require_type(scheduled_key, 'zset')
-  require_type(prefix .. 'scheduled-seq', 'string')
-  if job[4] and job[2] == 'pending' and not job[5] then
-    require_type(ready_key, 'list')
-    require_type(priority_key, 'zset')
-  end
-  run_at = string.format('%.0f', now_ms + delay_ms)
-  schedule(hash_key, scheduled_key, prefix .. 'scheduled-seq', prefix, run_at, job_id)
+  require_type(seq_key, 'string')
+  local member = ordered_member(next_arrival(seq_key), job_id)
+  leave_waiting()
+  redis.call('ZADD', scheduled_key, run_at, member)
+  redis.call('HSET', hash_key, '_scheduled_member', member)
 else
-  require_type(queue_prefix .. ':seq', 'string')
+  local seq_key = queue_prefix .. ':seq'
+  require_type(seq_key, 'string')
   require_type(ready_key, 'list')
   require_type(priority_key, 'zset')
-  if job[5] then require_type(scheduled_key, 'zset') end
-  arrive(hash_key, queue_prefix .. ':seq', ready_key, priority_key, priority, job_id, scheduled_key)
+  local arrival = next_arrival(seq_key)
+  leave_waiting()
+  arrive(hash_key, ready_key, priority_key, priority, job_id, arrival)
 end
 redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at)
 if error_json ~= '' then redis.call('HSET', hash_key, 'error', error_json) end

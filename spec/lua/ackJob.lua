@@ -1,9 +1,10 @@
 
 
 local function ack_queue(hash_key, token)
-  local job = redis.call('HMGET', hash_key, 'completion_token', 'queue')
-  if token ~= '' and job[1] ~= token then return nil end
-  return job[2]
+  local job = redis.call('HMGET', hash_key, 'completion_token', 'queue', 'status')
+  if not job[2] or (job[1] or '') ~= token then return nil, 0 end
+  if job[3] == 'active' then return job[2] end
+  return nil, job[3] == 'completed' and token ~= '' and 2 or 0
 end
 
 local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result_arg, ts, keep_lease)
@@ -24,8 +25,8 @@ local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result_
   return 1
 end
 
-local queue = ack_queue(KEYS[1], ARGV[1])
-if not queue then return 0 end
+local queue, refusal = ack_queue(KEYS[1], ARGV[1])
+if not queue then return refusal end
 local time = redis.call('TIME')
 local queue_prefix = KEYS[2] .. queue
 local ok, result = pcall(acknowledge, KEYS[1], queue_prefix, ARGV[3], ARGV[2], ARGV[4] or '', time[1])
