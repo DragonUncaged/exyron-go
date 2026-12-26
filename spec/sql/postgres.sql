@@ -69,3 +69,10 @@ CREATE TABLE IF NOT EXISTS exyron_paused_queues (
   queue TEXT PRIMARY KEY,
   paused_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- The format marker: one row, written by the program that sets up the store
+CREATE TABLE IF NOT EXISTS exyron_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  major INTEGER NOT NULL,
+  minor INTEGER NOT NULL
+);

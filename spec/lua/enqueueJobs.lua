@@ -52,17 +52,7 @@ local fields = {'_arrival', ''}
 for j = 1, field_count do fields[2 * j + 1] = ARGV[j + 1] end
 require_type(ready_key, 'list')
 require_type(priority_key, 'zset')
-if redis.call('INCRBY', seq_key, count) == count then
-  for j = 1, field_count do
-    if ARGV[j + 1] == 'queue' then
-      local registration = redis.pcall('SADD', queues_key, ARGV[field_count + j + 3])
-      if type(registration) == 'table' and registration.err then
-        redis.call('INCRBY', seq_key, -count)
-        return registration
-      end
-    end
-  end
-end
+local unlisted = redis.call('INCRBY', seq_key, count) == count
 local last = redis.call('GET', seq_key)
 local high = tonumber(string.sub(last, 1, -10)) or 0
 local low = tonumber(string.sub(last, -9)) - count
@@ -87,7 +77,17 @@ for i = field_count + 2, #ARGV, stride do
     table.insert(failures, kind == 'hash' and 'EXISTS' or 'WRONGTYPE ' .. key .. ' must be a hash')
   else
     fields[2] = arrival
-    for j = 1, field_count do fields[2 * j + 2] = ARGV[i + j + 1] end
+    for j = 1, field_count do
+      fields[2 * j + 2] = ARGV[i + j + 1]
+      if unlisted and ARGV[j + 1] == 'queue' then
+        local registration = redis.pcall('SADD', queues_key, ARGV[i + j + 1])
+        if type(registration) == 'table' and registration.err then
+          redis.call('INCRBY', seq_key, -count)
+          return registration
+        end
+      end
+    end
+    unlisted = false
     redis.call('HSET', key, unpack(fields))
     if priority == 0 then
       table.insert(ready, id)
@@ -97,6 +97,7 @@ for i = field_count + 2, #ARGV, stride do
     end
   end
 end
+if unlisted then redis.call('INCRBY', seq_key, -count) end
 if #ready > 0 then redis.call('LPUSH', ready_key, unpack(ready)) end
 if #ordered > 0 then redis.call('ZADD', priority_key, unpack(ordered)) end
 return failures
