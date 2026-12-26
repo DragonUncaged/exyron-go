@@ -4,11 +4,16 @@
 // It can run jobs, but only within one program so far, because the only store is one in
 // memory. What exists is
 //
-//   - the job itself: [Job] and [NewJob], the rules for what may be added
-//     ([Job.Validate] and [CheckQueue]), and the errors with which a handler decides
-//     what happens after a run ([Permanent] and [RetryAfter]);
-//   - [Worker], which takes jobs from a store, runs a [Handler] for each and stores the
-//     outcome, with an [Event] for what happens;
+//   - [Task], which binds the name of a job to the types of its input and its result, and to
+//     options such as [Delay] and [MaxAttempts];
+//   - [Client], which adds jobs, reads them and pauses queues, with an [EnqueueMiddleware] around
+//     adding;
+//   - [Worker], which takes jobs from a store, runs a handler for each and stores the outcome.
+//     [Handle] gives it an ordinary function with types of your own. A [Middleware] goes around the
+//     handlers, and an [Event] tells what happens. The errors [Permanent] and [RetryAfter] let a
+//     handler decide what follows a run;
+//   - the job itself: [Job], with the rules for what may be added ([Job.Validate] and
+//     [CheckQueue]);
 //   - [Storage], which says what a store of jobs has to do, with the optional parts
 //     [Pauser] and [Waiter];
 //   - the package memstore, a store in memory for tests;
@@ -17,7 +22,6 @@
 // A job runs at least once, and in some cases more than once. [Worker] says when, and what a
 // handler has to do about it.
 //
-// There is no client yet, so jobs are added with the Enqueue method of the store. Handlers take
-// and return JSON, not types of your own. There is no store that shares its jobs with another
-// program: none for Redis, PostgreSQL or SQLite.
+// There is no way yet to add a job and wait for its result, and no store that shares its jobs with
+// another program: none for Redis, PostgreSQL or SQLite.
 package exyron

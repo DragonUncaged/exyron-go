@@ -11,7 +11,8 @@ import (
 )
 
 var (
-	// ErrInvalidJob is the error for a job that no store may add or an invalid result.
+	// ErrInvalidJob is the error for a job that no store may add, for an invalid result, and
+	// for a payload that does not fit the input of a [Task].
 	ErrInvalidJob = errors.New("invalid job")
 	// ErrInvalidQueue is the error for a name that no queue may have.
 	ErrInvalidQueue = errors.New("invalid queue name")
@@ -29,6 +30,14 @@ func CheckQueue(name string) error {
 	return nil
 }
 
+// checkQueueName is CheckQueue for a name that somebody chose, which cannot be empty.
+func checkQueueName(name string) error {
+	if name == "" {
+		return fmt.Errorf("%w: it is empty", ErrInvalidQueue)
+	}
+	return CheckQueue(name)
+}
+
 // CheckResult returns an [ErrInvalidJob] for a nonempty result that is not valid
 // JSON in UTF-8. A store calls it before completing a claim.
 func CheckResult(result json.RawMessage) error {
@@ -39,8 +48,8 @@ func CheckResult(result json.RawMessage) error {
 }
 
 // Validate returns an ErrInvalidQueue or an ErrInvalidJob if the job may not be
-// added. Every store calls it before it writes anything. A job from [NewJob] passes, so
-// start from one.
+// added. [Client.Enqueue] and every store call it before anything is written. A job from
+// [Task.NewJob] or [NewJob] passes, so start from one.
 //
 // It refuses a queue that CheckQueue refuses, an empty id, a missing payload and a
 // negative MaxAttempts. It also refuses what a job that was built by hand can get
@@ -81,11 +90,15 @@ func (j *Job) Validate() error {
 		return fmt.Errorf("%w: the %s of job %q is not UTF-8", ErrInvalidJob, name, j.ID)
 	}
 	for _, t := range []time.Time{j.RunAt, j.Deadline, j.CreatedAt, j.StartedAt, j.CompletedAt} {
-		if t.Before(time.UnixMilli(-maxTime)) || t.After(time.UnixMilli(maxTime)) {
+		if !storableTime(t) {
 			return fmt.Errorf("%w: job %q has a time that cannot be stored (year %d)", ErrInvalidJob, j.ID, t.Year())
 		}
 	}
 	return nil
+}
+
+func storableTime(t time.Time) bool {
+	return !t.Before(time.UnixMilli(-maxTime)) && !t.After(time.UnixMilli(maxTime))
 }
 
 // notUTF8 returns the name of a text that is not UTF-8, or nothing if there is none. JSON

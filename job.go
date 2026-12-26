@@ -49,8 +49,8 @@ const (
 	defaultTimeout     = 30 * time.Second
 )
 
-// Job is a job as every store keeps it. To add one, start from [NewJob]: a Job that is
-// built by hand lacks what every job must have.
+// Job is a job as every store keeps it. To add one, start from [Task.NewJob] or [NewJob]: a Job
+// that is built by hand lacks what every job must have.
 //
 // A pointer is nil when the field is not set, which is not the same as empty text
 // or zero. A time that is not set is the zero time. Times are kept to the millisecond.
@@ -147,6 +147,9 @@ type JobError struct {
 // NewJob returns a job that is ready to be added: it has a new id, waits in the
 // queue that is named after it, may run 3 times for 30 seconds each, and backs off
 // exponentially. Change its fields before adding it.
+//
+// The payload is JSON already, and nothing is checked here. [Task.NewJob] makes a job from a value of
+// your own.
 func NewJob(name string, payload json.RawMessage) *Job {
 	return &Job{
 		ID:          ulid.New(),
