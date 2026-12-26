@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	// ErrInvalidJob is the error for a job that no store may add.
+	// ErrInvalidJob is the error for a job that no store may add or an invalid result.
 	ErrInvalidJob = errors.New("invalid job")
 	// ErrInvalidQueue is the error for a name that no queue may have.
 	ErrInvalidQueue = errors.New("invalid queue name")
@@ -25,6 +25,15 @@ const maxTime = 8_640_000_000_000_000
 func CheckQueue(name string) error {
 	if name == "job" || name == "lock" {
 		return fmt.Errorf("%w: the Redis keys of a queue named %q would be those of a %s", ErrInvalidQueue, name, name)
+	}
+	return nil
+}
+
+// CheckResult returns an [ErrInvalidJob] for a nonempty result that is not valid
+// JSON in UTF-8. A store calls it before completing a claim.
+func CheckResult(result json.RawMessage) error {
+	if len(result) > 0 && !isJSON(result) {
+		return fmt.Errorf("%w: the result is not valid JSON in UTF-8", ErrInvalidJob)
 	}
 	return nil
 }
@@ -61,9 +70,11 @@ func (j *Job) Validate() error {
 		return fmt.Errorf("%w: job %q has a negative MaxAttempts (%d)", ErrInvalidJob, j.ID, j.MaxAttempts)
 	case !isJSON(j.Payload):
 		return fmt.Errorf("%w: the payload of job %q is not valid JSON", ErrInvalidJob, j.ID)
-	case len(j.Result) > 0 && !isJSON(j.Result):
-		return fmt.Errorf("%w: the result of job %q is not valid JSON", ErrInvalidJob, j.ID)
-	case len(j.Meta) > 0 && (!isJSON(j.Meta) || meta[0] != '{'):
+	}
+	if err := CheckResult(j.Result); err != nil {
+		return fmt.Errorf("job %q: %w", j.ID, err)
+	}
+	if len(j.Meta) > 0 && (!isJSON(j.Meta) || meta[0] != '{') {
 		return fmt.Errorf("%w: the meta of job %q is not a JSON object", ErrInvalidJob, j.ID)
 	}
 	if name := j.notUTF8(); name != "" {
