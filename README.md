@@ -2,7 +2,34 @@
 
 Go version of the Exyron job queue. It is being built to share queues with the Node version, so that a job added from one can be run by the other.
 
-Status: early work in progress. What exists is the job itself, with its stored form on Redis and the rules for retries, the interface of a store, and a store in memory for tests. There is no client or worker yet, and no store for Redis, PostgreSQL or SQLite, so it cannot share or run jobs, and nothing is released.
+Status: early work in progress. What exists is the job itself, with its stored form on Redis and the rules for retries, the interface of a store, a store in memory for tests, and the worker that runs jobs. There is no client yet, and no store for Redis, PostgreSQL or SQLite, so jobs can only run in the program that adds them, and nothing is released.
+
+## Worker
+
+A worker takes jobs from its queues, runs a handler for each and stores the outcome:
+
+```go
+worker, err := exyron.NewWorker(store, exyron.WorkerConfig{
+	Queues: map[string]int{"mail": 20}, // at most 20 jobs at once
+})
+if err != nil {
+	return err
+}
+err = worker.Handle("mail", func(ctx context.Context, job *exyron.Job) (json.RawMessage, error) {
+	return nil, send(ctx, job.Payload)
+})
+if err != nil {
+	return err
+}
+return worker.Run(ctx) // until ctx ends; then running jobs have 25 seconds to finish
+```
+
+Two things to know before writing a handler:
+
+- **A job can run more than once**, for example after a crash or when the store cannot be reached for a minute. Do the work in a way that can be repeated.
+- **Pass `ctx` on.** It ends when the job has run for too long or the worker has to stop. A handler that ignores it goes on in the background, and what it returns is ignored.
+
+The documentation of `Worker` and `Handler` has the details. `ExampleWorker` is a complete program.
 
 ## Stores
 
@@ -24,7 +51,7 @@ go test -race ./...
 golangci-lint run
 ```
 
-The tests need no database. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. `TestRandomUse` in `memstore` lets many goroutines use one store for a moment, or for as long as you say: `EXYRON_RANDOM_RUN=1m go test -race -run RandomUse ./memstore`. The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
+The tests need no database. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. Two tests do random things for a moment, or for as long as `EXYRON_RANDOM_RUN` says: `TestRandomUse` in `memstore` lets many goroutines use one store, and `TestRandomTrouble` runs workers on a store that fails. For example: `EXYRON_RANDOM_RUN=1m go test -race -run RandomTrouble .` The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
 
 ## The storage format
 

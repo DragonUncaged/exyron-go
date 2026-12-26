@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,4 +61,11 @@ func ExampleRetryAfter() {
 	}
 	fmt.Println(handler())
 	// Output: the server asked us to wait
+}
+
+// The text of a panic is needed to store and to log it, so it must not panic itself.
+func TestPanicErrorWithAValueThatPanics(t *testing.T) {
+	if text := (&exyron.PanicError{Value: panicsInError{}}).Error(); !strings.Contains(text, "panicsInError") {
+		t.Errorf("the text is %q", text)
+	}
 }
