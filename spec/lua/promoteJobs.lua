@@ -1,7 +1,9 @@
 
-local scheduled_key = KEYS[1]
-local hash_prefix = KEYS[2]
-local prefix = KEYS[3]
+
+
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
 
 
 local function next_arrival(seq_key)
@@ -52,24 +54,27 @@ local function member_id(member)
   return string.sub(member, 21)
 end
 
-
-local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])
-local ids = {}
-for _, member in ipairs(members) do
-  local id = member_id(member)
-  local hash_key = hash_prefix .. id
-  local job = redis.call('HMGET', hash_key, 'queue', 'priority', '_scheduled_member')
-  if job[1] and job[3] == member then
-    local queue_prefix = prefix .. job[1]
-    local ready_key, priority_key = queue_prefix .. ':ready', queue_prefix .. ':priority'
-    local arrival = next_arrival(queue_prefix .. ':seq')
-    require_type(ready_key, 'list')
-    require_type(priority_key, 'zset')
-    arrive(hash_key, ready_key, priority_key, job_priority(job[2]), id, arrival)
-    redis.call('HSET', hash_key, 'status', 'pending')
-    redis.call('HDEL', hash_key, '_scheduled_member')
-    table.insert(ids, id)
+local function promote_due(scheduled_key, hash_prefix, prefix, limit)
+  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', now_ms, 'LIMIT', 0, limit)
+  local ids = {}
+  for _, member in ipairs(members) do
+    local id = member_id(member)
+    local hash_key = hash_prefix .. id
+    local job = redis.call('HMGET', hash_key, 'queue', 'priority', '_scheduled_member')
+    if job[1] and job[3] == member then
+      local queue_prefix = prefix .. job[1]
+      local ready_key, priority_key = queue_prefix .. ':ready', queue_prefix .. ':priority'
+      local arrival = next_arrival(queue_prefix .. ':seq')
+      require_type(ready_key, 'list')
+      require_type(priority_key, 'zset')
+      arrive(hash_key, ready_key, priority_key, job_priority(job[2]), id, arrival)
+      redis.call('HSET', hash_key, 'status', 'pending')
+      redis.call('HDEL', hash_key, '_scheduled_member')
+      table.insert(ids, id)
+    end
+    redis.call('ZREM', scheduled_key, member)
   end
-  redis.call('ZREM', scheduled_key, member)
+  return ids, #members
 end
-return ids
+
+return (promote_due(KEYS[1], KEYS[2], KEYS[3], ARGV[1]))
