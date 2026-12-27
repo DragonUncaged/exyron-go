@@ -121,7 +121,7 @@ func (q *workQueue) claimJobs() {
 		name, claims, err := q.claimSome(limit)
 		switch {
 		case err != nil && (s.breakOff(err) || s.stopping()):
-			return
+			return // breakOff keeps the error, or the end of the session caused it.
 		case err != nil:
 			s.emit(StoreFailed{Call: name, Queue: q.name, Err: err})
 			if !sleep(s.asking, retry.next()) {
@@ -159,7 +159,7 @@ func (q *workQueue) claimSome(limit int) (name string, claims []Claim, err error
 		}
 		q.mu.Unlock()
 		claims, err = s.waiter.ClaimWait(ctx, q.name, limit)
-		if err != nil && ctx.Err() != nil && !errors.Is(err, ErrFormatMismatch) && !errors.Is(err, ErrStoreClosed) {
+		if err != nil && ctx.Err() != nil && !unusable(err) {
 			return nil // No job came until the time limit, an interrupt or a stop.
 		}
 		if err == nil && len(claims) == 0 {

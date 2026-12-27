@@ -11,6 +11,7 @@ import (
 	"time"
 
 	exyron "github.com/DragonUncaged/exyron-go"
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 	"github.com/DragonUncaged/exyron-go/internal/millis"
 )
 
@@ -48,7 +49,7 @@ func Encode(job *exyron.Job) ([]string, error) {
 	}
 	ext, err := pack(job)
 	if err != nil {
-		return nil, fmt.Errorf("%w: job %q: %w", exyron.ErrInvalidJob, job.ID, err)
+		return nil, fault.New(exyron.ErrInvalidJob, "job %q: %w", job.ID, err)
 	}
 	return []string{
 		"id", job.ID,

@@ -231,6 +231,29 @@ func TestEnqueueAddsAllOrNone(t *testing.T) {
 	s.claims(jobs[0].ID, "free")
 }
 
+// Whoever ends many claims has to see from the error which one it was.
+func TestErrorsNameTheJob(t *testing.T) {
+	store := newTester(t)
+	store.add("mail 7")
+	claims, err := store.Claim(t.Context(), "work", 1)
+	store.ok(err)
+	late := exyron.Claim{Job: claims[0].Job, Token: "late"}
+	again := exyron.NewJob("work", json.RawMessage("1"))
+	again.ID = "mail 7"
+	_, unknown := store.Job(t.Context(), "mail 8")
+	for want, err := range map[string]error{
+		`job "mail 7": invalid job: the result is not valid JSON in UTF-8`: store.Complete(t.Context(), claims[0], json.RawMessage("{")),
+		`job "mail 7" cannot become "active" after a run that failed`:      store.Fail(t.Context(), claims[0], exyron.Failure{Status: exyron.StatusActive}),
+		`the claim on the job is lost: "mail 7"`:                           store.Complete(t.Context(), late, nil),
+		`the job already exists: "mail 7"`:                                 store.Enqueue(t.Context(), again),
+		`the job was not found: "mail 8"`:                                  unknown,
+	} {
+		if err == nil || err.Error() != want {
+			t.Errorf("the error is %v, want %s", err, want)
+		}
+	}
+}
+
 // After each step, no call may wait while there is a job for it. The bubble also fails if a
 // goroutine is left at the end.
 func TestNoCallWaitsBesideAJob(t *testing.T) {

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"reflect"
 	"unicode/utf8"
+
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 )
 
 // Task binds the name of a job to the types of its input and its result, and to the options that
@@ -88,17 +90,6 @@ func (t Task[In, Out]) Queue() string {
 	return t.name
 }
 
-// err returns what is wrong with the task.
-func (t Task[In, Out]) err() error {
-	if t.name == "" {
-		return fmt.Errorf("%w: a task needs a name", ErrInvalidJob)
-	}
-	if t.settings.err != nil {
-		return fmt.Errorf("task %q: %w", t.name, t.settings.err)
-	}
-	return nil
-}
-
 // NewJob returns a job that is ready for [Client.Enqueue]. Nothing is stored yet. Use it to add
 // several jobs in one call, or to change a field for which there is no option, such as Meta.
 //
@@ -107,26 +98,20 @@ func (t Task[In, Out]) err() error {
 // that cannot take null. All of these errors match [ErrInvalidJob] or [ErrInvalidQueue], and
 // the one from Validate can be found with [errors.As] too.
 func (t Task[In, Out]) NewJob(in In, options ...Option) (*Job, error) {
-	if err := t.err(); err != nil {
-		return nil, err
-	}
 	s := t.settings
 	s.apply(options)
-	if s.err != nil {
-		return nil, fmt.Errorf("task %q: %w", t.name, s.err)
+	if err := s.refused(t.name); err != nil {
+		return nil, err
 	}
 	if err := validate(&in); err != nil {
-		return nil, fmt.Errorf("task %q: %w: the input is not valid: %w", t.name, ErrInvalidJob, err)
+		return nil, fmt.Errorf("task %q: %w", t.name, fault.New(ErrInvalidJob, "the input is not valid: %w", err))
 	}
 	payload, err := encodeJSON(&in)
 	if err != nil {
-		return nil, fmt.Errorf("task %q: %w: the input cannot be written as JSON: %w", t.name, ErrInvalidJob, err)
+		return nil, fmt.Errorf("task %q: %w", t.name, fault.New(ErrInvalidJob, "the input cannot be written as JSON: %w", err))
 	}
-	if string(payload) == "null" {
-		inputType := reflect.TypeFor[In]()
-		if !takesNull(inputType) {
-			return nil, fmt.Errorf("task %q: %w", t.name, nullInputError(inputType))
-		}
+	if string(payload) == "null" && !takesNull(reflect.TypeFor[In]()) {
+		return nil, fmt.Errorf("task %q: %w", t.name, nullInputError[In]())
 	}
 	job := s.job(t.name, payload)
 	if err := job.Validate(); err != nil {
@@ -166,7 +151,7 @@ func (t Task[In, Out]) Enqueue(ctx context.Context, client *Client, in In, optio
 // Handle returns an error if something is wrong with the task, and in the cases of
 // [Worker.Handle].
 func Handle[In, Out any](worker *Worker, task Task[In, Out], f func(ctx context.Context, in In) (Out, error)) error {
-	if err := task.err(); err != nil {
+	if err := task.settings.refused(task.name); err != nil {
 		return err
 	}
 	if f == nil {
@@ -234,19 +219,19 @@ func encodeJSON[T any](value *T) (json.RawMessage, error) {
 
 func decodeInput[In any](payload json.RawMessage, in *In, null bool) error {
 	if !null && string(bytes.TrimSpace(payload)) == "null" {
-		return nullInputError(reflect.TypeFor[In]())
+		return nullInputError[In]()
 	}
 	if err := json.Unmarshal(payload, in); err != nil {
-		return fmt.Errorf("%w: the payload does not fit %v: %w", ErrInvalidJob, reflect.TypeFor[In](), err)
+		return fault.New(ErrInvalidJob, "the payload does not fit %v: %w", reflect.TypeFor[In](), err)
 	}
 	if err := validate(in); err != nil {
-		return fmt.Errorf("%w: the payload is not valid: %w", ErrInvalidJob, err)
+		return fault.New(ErrInvalidJob, "the payload is not valid: %w", err)
 	}
 	return nil
 }
 
-func nullInputError(inputType reflect.Type) error {
-	return fmt.Errorf("%w: the payload does not fit %v: it is null", ErrInvalidJob, inputType)
+func nullInputError[In any]() error {
+	return fault.New(ErrInvalidJob, "the payload does not fit %v: it is null", reflect.TypeFor[In]())
 }
 
 // takesNull reports whether null is a value of its own for a type.

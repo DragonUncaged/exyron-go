@@ -527,7 +527,7 @@ func truthy(value []byte) bool {
 	case 't', '{', '[':
 		return true
 	}
-	f, _ := strconv.ParseFloat(string(value), 64)
+	f, _ := strconv.ParseFloat(string(value), 64) // Too large is infinite, and so true.
 	return f != 0
 }
 

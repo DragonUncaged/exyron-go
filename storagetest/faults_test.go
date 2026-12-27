@@ -166,6 +166,9 @@ func faults() map[string]map[string]func(*broken) {
 					return nil
 				}
 			},
+			"cannot say whether a job was added": func(b *broken) {
+				b.job = func(context.Context, string) (*exyron.Job, error) { return nil, errUnreadable }
+			},
 		},
 		"Enqueue/an id is taken for good": {
 			"says nothing when the id is taken": func(b *broken) {

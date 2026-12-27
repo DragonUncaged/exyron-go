@@ -16,8 +16,11 @@ import (
 
 	exyron "github.com/DragonUncaged/exyron-go"
 	"github.com/DragonUncaged/exyron-go/internal/engine"
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 	"github.com/DragonUncaged/exyron-go/internal/format"
 )
+
+func Lost(id string) error { return fault.New(exyron.ErrClaimLost, "%q", id) }
 
 func Add(name string) ([]string, error) { return format.Encode(exyron.NewJob(name, []byte("null"))) }
 
