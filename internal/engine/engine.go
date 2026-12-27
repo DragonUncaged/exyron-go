@@ -7,6 +7,7 @@ package engine
 import (
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/DragonUncaged/exyron-go/internal/millis"
@@ -58,7 +59,7 @@ type Decision struct {
 	Outcome Outcome
 	// Delay is how long a retry waits, in whole milliseconds.
 	Delay time.Duration
-	// Reason is the error whose text is stored. If it is nil, none is.
+	// Reason is the error whose text is stored, which is never blank. If it is nil, none is.
 	Reason error
 }
 
@@ -73,19 +74,28 @@ func Decide(run Run, err error, random func() float64) Decision {
 		return Decision{Outcome: Complete}
 	}
 	if _, ok := errors.AsType[*PermanentError](err); ok {
-		return Decision{Outcome: DeadLetter, Reason: err}
+		return Decision{Outcome: DeadLetter, Reason: reason(err)}
 	}
 	if retry, ok := errors.AsType[*RetryError](err); ok {
 		decision := Decision{Outcome: Retry, Delay: whole(math.Ceil(millis.Of(retry.After)))}
 		if retry.Err != nil {
-			decision.Reason = err
+			decision.Reason = reason(err)
 		}
 		return decision
 	}
 	if run.Attempt >= run.MaxAttempts {
-		return Decision{Outcome: DeadLetter, Reason: err}
+		return Decision{Outcome: DeadLetter, Reason: reason(err)}
 	}
-	return Decision{Outcome: Retry, Delay: delay(run, random), Reason: err}
+	return Decision{Outcome: Retry, Delay: delay(run, random), Reason: reason(err)}
+}
+
+// reason returns err, or if its text is blank, an error with the text that the Node version
+// stores for one without a message.
+func reason(err error) error {
+	if strings.TrimSpace(err.Error()) == "" {
+		return errors.New("Error")
+	}
+	return err
 }
 
 // delay returns how long to wait after a run that failed. Each step is the one of the

@@ -110,6 +110,29 @@ func TestRecoversJobsOfOthers(t *testing.T) {
 	})
 }
 
+// A pause only stops claims, so the jobs of a program that is gone come back all the same.
+func TestRecoversJobsOfAPausedQueue(t *testing.T) {
+	with(t, waits, exyron.WorkerConfig{}, func(b *bench) {
+		b.handle("work", ok)
+		id := b.add(nil)[0]
+		if _, err := b.store.Store.Claim(b.Context(), "work", 1); err != nil { // by a program that is gone
+			b.Fatal(err)
+		}
+		if _, err := b.store.Pause(b.Context(), "work"); err != nil {
+			b.Fatal(err)
+		}
+		b.start()
+		b.pass(2 * time.Minute)
+		b.is(id, exyron.StatusPending, 1)
+		if _, err := b.store.Resume(b.Context(), "work"); err != nil {
+			b.Fatal(err)
+		}
+		b.pass(2 * time.Second)
+		b.is(id, exyron.StatusCompleted, 1)
+		b.clean()
+	})
+}
+
 func TestDueJobsStartInTime(t *testing.T) {
 	for name, k := range map[string]kind{"waits": waits, "polls": polls} {
 		t.Run(name, func(t *testing.T) {

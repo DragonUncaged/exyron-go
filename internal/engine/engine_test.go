@@ -127,6 +127,7 @@ func TestDecide(t *testing.T) {
 	boom := errors.New("boom")
 	last := Run{Attempt: 3, MaxAttempts: 3}
 	first := Run{Attempt: 1, MaxAttempts: 3, Backoff: "fixed", BackoffJitter: new(false)}
+	blank := errors.New("")
 	both := errors.Join(&RetryError{After: time.Second, Err: boom}, &PermanentError{Err: boom})
 	wrap := func(err error) error { return fmt.Errorf("while sending: %w", err) }
 
@@ -138,6 +139,11 @@ func TestDecide(t *testing.T) {
 		"no error":                            {last, nil, Decision{Outcome: Complete}},
 		"an error with runs left":             {first, boom, Decision{Retry, time.Second, boom}},
 		"an error on the last run":            {last, boom, Decision{DeadLetter, 0, boom}},
+		"an error without a text":             {first, blank, Decision{Retry, time.Second, errors.New("Error")}},
+		"the last error, without a text":      {last, blank, Decision{DeadLetter, 0, errors.New("Error")}},
+		"several errors without a text":       {first, errors.Join(blank, blank), Decision{Retry, time.Second, errors.New("Error")}},
+		"permanent, without a text":           {first, &PermanentError{blank}, Decision{DeadLetter, 0, errors.New("Error")}},
+		"retry after, without a text":         {last, &RetryError{time.Minute, blank}, Decision{Retry, time.Minute, errors.New("Error")}},
 		"permanent, with runs left":           {first, &PermanentError{boom}, Decision{DeadLetter, 0, &PermanentError{boom}}},
 		"permanent inside another error":      {first, wrap(&PermanentError{boom}), Decision{DeadLetter, 0, wrap(&PermanentError{boom})}},
 		"permanent and retry after":           {first, both, Decision{DeadLetter, 0, both}},

@@ -115,8 +115,8 @@ func Priority(n int) Option {
 }
 
 // Delay lets the job wait for this long before its first run, counted from when the job is
-// made. It replaces an [At]. The default is 0, which starts the job as soon as a worker has
-// room for it.
+// made, by the clock of this program. It replaces an [At]. The default is 0, which starts
+// the job as soon as a worker has room for it.
 //
 // A negative delay is an error. For a time that may have passed already, use At.
 func Delay(d time.Duration) Option {

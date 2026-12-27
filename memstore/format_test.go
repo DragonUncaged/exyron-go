@@ -41,12 +41,20 @@ func TestVectors(t *testing.T) {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	ran := 0
+	if len(cases) == 0 {
+		t.Fatal("jobs.json has no cases")
+	}
+	// Both change a job while it runs, which no store can do yet. What that leaves behind is read
+	// in internal/format.
+	leftOut := map[string]bool{
+		"result, error with a code, and meta changed while it runs": true,
+		"result set to null while it runs":                          true,
+	}
 	for _, c := range cases {
-		if c.Steps[len(c.Steps)-1].Do == "update" { // No store can do that yet.
+		if leftOut[c.Name] {
+			delete(leftOut, c.Name)
 			continue
 		}
-		ran++
 		t.Run(c.Name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newTester(t)
@@ -55,8 +63,8 @@ func TestVectors(t *testing.T) {
 				for _, step := range c.Steps {
 					switch step.Do {
 					case "enqueue", "schedule":
-						// The Node version adds the first kind to its queue whatever RunAt says, so
-						// that time has to be over here. The second kind has to wait.
+						// The RunAt of the first kind was over when the vectors were made, so it has
+						// to be over here. The second kind has to wait.
 						time.Sleep(time.Until(time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)))
 						job := asAdded(c.Stored.Redis)
 						job.Attempt, job.StartedAt, job.CompletedAt = c.Job.Attempt, c.Job.StartedAt, c.Job.CompletedAt
@@ -104,8 +112,8 @@ func TestVectors(t *testing.T) {
 			})
 		})
 	}
-	if ran < 30 {
-		t.Errorf("only %d cases ran", ran)
+	if len(leftOut) > 0 {
+		t.Errorf("these cases to leave out were not found: %v", leftOut)
 	}
 }
 
@@ -147,7 +155,7 @@ func TestJobsReadBackAsFromRedis(t *testing.T) {
 			case **float64:
 				*value = new(float64(random.IntN(9)) / 4)
 			case *float64:
-				*value = float64(random.IntN(9)-4) / 4
+				*value = float64(random.IntN(9) - 4)
 			case *int:
 				*value = random.IntN(4)
 			case *exyron.Backoff:

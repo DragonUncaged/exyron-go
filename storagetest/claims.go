@@ -14,6 +14,7 @@ func claimPromises() []promise {
 	return []promise{
 		{"Claim/marks the job", "a claimed job is active, has a StartedAt and comes with a token", claimMarksJob},
 		{"Claim/order", "the highest Priority goes first, and within one priority the job that arrived first", claimOrder},
+		{"Claim/order in a millisecond", "jobs that were made in the same millisecond leave in the order in which they were added", claimOrderInMillisecond},
 		{"Claim/limit", "Claim returns up to limit jobs, and none for a limit below 1", claimLimit},
 		{"Claim/one queue", "Claim takes jobs only from the queue it is asked for", claimOneQueue},
 		{"Claim/one caller", "a job goes to one caller only", claimOneCaller},
@@ -68,6 +69,20 @@ func claimOrder(c *check) {
 			return places
 		}
 		c.broken("the jobs came out in the order %v, want %v; the numbers say in which order they were added", order(ids(got)), order(idsOf(want...)))
+	}
+}
+
+func claimOrderInMillisecond(c *check) {
+	jobs := c.jobs(12)
+	for _, job := range jobs {
+		job.CreatedAt = jobs[0].CreatedAt
+	}
+	c.add(jobs[:7]...)
+	for _, job := range jobs[7:] {
+		c.add(job)
+	}
+	if got, want := ids(slices.Concat(c.claim(3), c.claim(20))), idsOf(jobs...); !slices.Equal(got, want) {
+		c.broken("the jobs came out in the order %q, want %q", got, want)
 	}
 }
 

@@ -64,6 +64,7 @@ func awkward() map[string]string {
 		"an escape that is cut":       `["id","a\`,
 		"a code that is cut":          `["id","\u00`,
 		"numbers as text":             list(`,"attempt"," +2.5","max_retries","-3x","priority","1e3"`),
+		"a priority with a fraction":  list(`,"priority","-1.5"`),
 		"numbers that are none":       list(`,"max_retries","Infinity","priority","high"`),
 		"an attempt that is none":     list(`,"attempt","many"`),
 		"an unknown status":           list(`,"status","new"`),
@@ -358,16 +359,16 @@ func reference(id, data string) (*exyron.Job, string) {
 // and from a claim.
 func FuzzRoundTrip(f *testing.F) {
 	const all = math.MaxUint32
-	f.Add("a", "mail", "mail.send", []byte(`{"to":"a"}`), []byte(`{"b":[1]}`), "text", 1.5, int64(1), int64(1_767_323_045_678_901_234), uint32(all))
-	f.Add("a:b", " ", "n", []byte("null"), []byte("null"), "", 0.0, int64(0), int64(0), uint32(0))
-	f.Add("\x00\u2028", "j\"\\/<&>", "日本😀", []byte(` [ 1e-7 ] `), []byte(` {} `), "\ufffd\t😀", 1e21, int64(-1), int64(-1), uint32(all))
-	f.Add("a", "b", "b", []byte(`"\ud800"`), []byte(`{"a":1,"a":2}`), "\x7f\x1f", 1e300, int64(math.MaxInt64), int64(math.MaxInt64), uint32(all))
-	f.Add("a", "b", "c", []byte("1"), []byte("{}"), "fixed", math.Copysign(0, -1), int64(math.MinInt64), int64(math.MinInt64), uint32(all))
-	f.Add("a", "b", "c", []byte("1"), []byte("{}"), "\xff\xed\xa0\x80", 1.0, int64(1), int64(1), uint32(all))
-	f.Add("a", "b", "c", []byte("1"), []byte("0"), "linear", 1e-7, int64(400_000), int64(999_999), uint32(0x5555))
-	f.Add("a", "b", "c", []byte("1"), []byte("{"), "custom", math.NaN(), int64(1_500_000), int64(-62_135_596_800), uint32(0xaaaa))
-	f.Add("a", "b", "c", []byte("1"), []byte("{}"), "", 2.5, int64(0), int64(0), uint32(all))
-	f.Fuzz(func(t *testing.T, id, queue, name string, payload, object []byte, text string, number float64, n, at int64, set uint32) {
+	f.Add("a", "mail", "mail.send", []byte(`{"to":"a"}`), []byte(`{"b":[1]}`), "text", 1.5, int32(7), int64(1), int64(1_767_323_045_678_901_234), uint32(all))
+	f.Add("a:b", " ", "n", []byte("null"), []byte("null"), "", 0.0, int32(0), int64(0), int64(0), uint32(0))
+	f.Add("\x00\u2028", "j\"\\/<&>", "日本😀", []byte(` [ 1e-7 ] `), []byte(` {} `), "\ufffd\t😀", 1e21, int32(-1), int64(-1), int64(-1), uint32(all))
+	f.Add("a", "b", "b", []byte(`"\ud800"`), []byte(`{"a":1,"a":2}`), "\x7f\x1f", 1e300, int32(math.MaxInt32), int64(math.MaxInt64), int64(math.MaxInt64), uint32(all))
+	f.Add("a", "b", "c", []byte("1"), []byte("{}"), "fixed", math.Copysign(0, -1), int32(math.MinInt32), int64(math.MinInt64), int64(math.MinInt64), uint32(all))
+	f.Add("a", "b", "c", []byte("1"), []byte("{}"), "\xff\xed\xa0\x80", 1.0, int32(1), int64(1), int64(1), uint32(all))
+	f.Add("a", "b", "c", []byte("1"), []byte("0"), "linear", 1e-7, int32(10), int64(400_000), int64(999_999), uint32(0x5555))
+	f.Add("a", "b", "c", []byte("1"), []byte("{"), "custom", math.NaN(), int32(0), int64(1_500_000), int64(-62_135_596_800), uint32(0xaaaa))
+	f.Add("a", "b", "c", []byte("1"), []byte("{}"), "", 2.5, int32(0), int64(0), int64(0), uint32(all))
+	f.Fuzz(func(t *testing.T, id, queue, name string, payload, object []byte, text string, number float64, priority int32, n, at int64, set uint32) {
 		// Each bit of set says whether one of the fields that may be missing is there.
 		has := func() bool {
 			bit := set & 1
@@ -381,7 +382,7 @@ func FuzzRoundTrip(f *testing.F) {
 			return nil
 		}
 		job := &exyron.Job{
-			ID: id, Queue: queue, Name: name, Payload: payload, Status: exyron.StatusPending, Priority: number,
+			ID: id, Queue: queue, Name: name, Payload: payload, Status: exyron.StatusPending, Priority: float64(priority),
 			Attempt: int(n), MaxAttempts: int(n >> 1), Backoff: exyron.Backoff(text), Timeout: time.Duration(n),
 			Cron: optional(text), TenantID: optional(""), IdempotencyKey: optional(name), WorkflowID: optional(text),
 			StepID: optional(id), ParentJobID: optional(id), TraceID: optional(text), SpanID: optional(queue),
@@ -453,9 +454,6 @@ func stored(job *exyron.Job) *exyron.Job {
 	want := *job
 	whole := func(d time.Duration) time.Duration {
 		return millis.Duration(math.Copysign(math.Ceil(math.Abs(millis.Of(d))), float64(d)))
-	}
-	if want.Priority == 0 {
-		want.Priority = 0 // not the negative zero
 	}
 	if want.Backoff != exyron.BackoffFixed && want.Backoff != exyron.BackoffLinear {
 		want.Backoff = exyron.BackoffExponential

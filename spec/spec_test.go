@@ -105,6 +105,23 @@ func TestScriptsMatchFormat(t *testing.T) {
 	}
 }
 
+// A new file of vectors fails here until there are tests that use it. Those that read the files
+// below run every case, and name the ones that they leave out.
+func TestVectorFilesAreUsed(t *testing.T) {
+	used := []string{
+		"backoff.json",  // internal/engine
+		"failures.json", // internal/engine
+		"jobs.json",     // internal/format and memstore
+	}
+	files, err := fs.Glob(os.DirFS("vectors"), "*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(files, used) {
+		t.Errorf("vectors/ holds %q, but the tests use %q", files, used)
+	}
+}
+
 func TestSchemas(t *testing.T) {
 	if spec.PostgresSchema() != read(t, "sql/postgres.sql") {
 		t.Error("PostgresSchema differs from sql/postgres.sql")

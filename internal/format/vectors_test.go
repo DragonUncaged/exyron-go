@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -16,6 +17,15 @@ import (
 // does not exist yet: stored.postgres and stored.sqlite, which are the rows of stores
 // that are not written, and the steps after a job is added, which are the work of the
 // scripts. What those steps leave behind is read here all the same.
+
+// inGo changes the one value that Go cannot give back: the backoffCap of "times above 32 bits".
+// It is 2^53-1 milliseconds, but a time.Duration ends at 292 years, so it reads as the longest
+// one there is. The value is only replaced if it is exactly that number.
+func inGo(fields map[string]any, name string, longest float64) {
+	if fields[name] == float64(1<<53-1) {
+		fields[name] = longest
+	}
+}
 
 // written names the fields that the scripts write after a job was encoded.
 func written(step string) []string {
@@ -32,9 +42,9 @@ func written(step string) []string {
 	case "complete":
 		return []string{"status", "completed_at", "result"}
 	case "retry":
-		return []string{"status", "attempt", "error", "run_at", "_arrival", "_scheduled_member"}
+		return []string{"status", "attempt", "error", "run_at", "_arrival", "_scheduled_member", "_nack"}
 	case "dead", "fail":
-		return []string{"status", "error"}
+		return []string{"status", "error", "_nack"}
 	case "return":
 		return append(claim, "attempt")
 	case "update":
@@ -65,7 +75,11 @@ func TestEncodeVectors(t *testing.T) {
 			}
 			for name := range want {
 				if name == "payload" || name == "_ext" {
-					if !reflect.DeepEqual(value(t, got[name]), value(t, want[name])) {
+					parsed := value(t, want[name])
+					if ext, ok := parsed.(map[string]any); ok && name == "_ext" {
+						inGo(ext, "backoff_cap", float64(millis.Whole(math.MaxInt64)))
+					}
+					if !reflect.DeepEqual(value(t, got[name]), parsed) {
 						t.Errorf("%s is %s, want %s", name, got[name], want[name])
 					}
 				} else if text, ok := got[name]; !ok || text != want[name] {
@@ -83,6 +97,7 @@ func TestEncodeVectors(t *testing.T) {
 func TestDecodeVectors(t *testing.T) {
 	for _, c := range vectors(t) {
 		t.Run(c.Name, func(t *testing.T) {
+			inGo(c.Read, "backoffCap", millis.Of(math.MaxInt64))
 			if got := vectorOf(t, Decode(c.Stored.Redis)); !reflect.DeepEqual(got, c.Read) {
 				t.Errorf("the hash reads as\n%v\nwant\n%v", got, c.Read)
 			}

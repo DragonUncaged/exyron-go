@@ -37,9 +37,9 @@ import (
 // The subtests expect that a call takes well under 100 ms, apart from one that waits for a
 // job. With a slower store, a subtest can fail although the store is correct.
 //
-// A server has to run on a clock that agrees with the one of this machine, because some
-// promises are about the time at which a job is due. Do not call Run in a bubble of
-// testing/synctest, which allows no subtests.
+// A server has to run on a clock that agrees with the one of this machine, because the store
+// goes by its own clock when a job is due, and the suite by the one here. Do not call Run in
+// a bubble of testing/synctest, which allows no subtests.
 //
 // What a store need not have is checked if it is there, and otherwise skipped with a message:
 // [exyron.Pauser], [exyron.Waiter] and [Spoiler].

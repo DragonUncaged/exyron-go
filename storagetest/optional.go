@@ -13,7 +13,7 @@ func pausePromises() []promise {
 	return []promise{
 		{"Pause/one queue", "a paused queue hands out no jobs, and other queues do", pauseOneQueue},
 		{"Pause/changes", "Pause and Resume return whether they changed anything", pauseChanges},
-		{"Pause/everything else goes on", "during a pause jobs can be added and promoted, and claims confirmed and ended", pauseOnlyClaims},
+		{"Pause/everything else goes on", "during a pause jobs can be added, promoted and recovered, and claims confirmed and ended", pauseOnlyClaims},
 	}
 }
 
@@ -66,7 +66,7 @@ func pauseChanges(c *check) {
 
 func pauseOnlyClaims(c *check) {
 	pauser := c.pauser()
-	completed, retried, released := c.held(), c.held(), c.held()
+	completed, retried, released, gone := c.held(), c.held(), c.held(), c.held()
 	_, err := pauser.Pause(c.ctx, c.queue)
 	c.ok(err, "Pause")
 
@@ -77,6 +77,9 @@ func pauseOnlyClaims(c *check) {
 	c.again(retried, 0)
 	if back, err := c.store.Release(c.ctx, []exyron.Claim{released}, false); err != nil || len(back) != 1 {
 		c.broken("Release returned the ids %q and the error %v, want one", back, err)
+	}
+	if back, err := c.store.Recover(c.ctx, c.queue, 0); err != nil || !slices.Equal(back, []string{gone.Job.ID}) {
+		c.broken("Recover returned the ids %q and the error %v, want the one of the job that is still active, %q", back, err, gone.Job.ID)
 	}
 	delayed := c.job()
 	delayed.RunAt = time.Now().Add(50 * time.Millisecond)
@@ -92,7 +95,7 @@ func pauseOnlyClaims(c *check) {
 
 	_, err = pauser.Resume(c.ctx, c.queue)
 	c.ok(err, "Resume")
-	if got, want := ids(c.claim(5)), idsOf(retried.Job, released.Job, delayed); !sameIDs(got, want) {
+	if got, want := ids(c.claim(5)), idsOf(retried.Job, released.Job, gone.Job, delayed); !sameIDs(got, want) {
 		c.broken("after Resume, Claim returned the jobs %q, want %q", got, want)
 	}
 }

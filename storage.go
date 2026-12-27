@@ -50,6 +50,11 @@ var (
 // Time. A store keeps times to the millisecond. If a job has to wait for its RunAt, that is
 // rounded up, so that no job is handed out before it is due.
 //
+// Whether a job is due, and when the Delay of a [Failure] is over, goes by the clock of the
+// store: that of its server, or of this program if it has none. So a program whose clock is
+// wrong starts no job too early or too late. But a RunAt is taken as it is, and one that was
+// worked out from a wrong clock is as wrong as that.
+//
 // Versions. A store that shares its data with other programs reads the version of the
 // format when it is opened, before it writes anything, and again every 20 seconds. If it is
 // another major version, opening the store fails with an [ErrFormatMismatch]. If it becomes
@@ -75,6 +80,9 @@ type Enqueuer interface {
 	// Enqueue adds jobs to their queues. One whose RunAt is still to come is stored as
 	// scheduled and waits for that time. Any other is stored as pending and can be
 	// claimed at once. This does not depend on the Status that the job is given with.
+	// If the clocks of this program and of the store disagree and RunAt lies between the
+	// two, the job can get the other status or need a Promote first. It is never handed
+	// out before it is due.
 	//
 	// It checks every job with [Job.Validate] first, and adds none if one is refused.
 	// It returns an [ErrJobExists] if an id is taken, or comes twice in the call, and
@@ -103,11 +111,13 @@ type Failure struct {
 	// Status is what the job becomes: StatusPending for another run, StatusDead for the
 	// dead letters, or StatusFailed to give it up without them. No other is allowed.
 	Status Status
-	// Delay is how long another run waits, rounded up to whole milliseconds. Without
-	// one, the job arrives in its queue at once. It does not matter for the other two.
+	// Delay is how long another run waits, rounded up to whole milliseconds and counted
+	// by the clock of the store. Without one, the job arrives in its queue at once. It
+	// does not matter for the other two.
 	Delay time.Duration
-	// Err is why the run failed. Only its text is stored. Nil stores no text: a job that
-	// gets another run then keeps the error it had, and any other has none.
+	// Err is why the run failed. Only its text is stored, as it is, also if that is empty.
+	// (A [Worker] passes the text "Error" for an error without one.) Nil stores no text: a
+	// job that gets another run then keeps the error it had, and any other has none.
 	Err error
 }
 
@@ -123,7 +133,7 @@ type Claimer interface {
 	// first. A job arrives when it is added, when it is promoted, and when it gets another
 	// run without a delay. A store may take CreatedAt for the time of arrival. Then a job
 	// that is promoted or gets another run has its place by CreatedAt, and jobs that were
-	// made in the same millisecond have no fixed order.
+	// made in the same millisecond leave in the order in which they were added.
 	//
 	// A job goes to one caller only, until its claim ends. A stored job that cannot
 	// be read goes to the dead letters with the reason, and the others are still
@@ -175,7 +185,8 @@ type Keeper interface {
 	// Recover puts back the active jobs of a queue whose claims were neither made nor
 	// confirmed for the given time, because the program that had them is gone. How long a
 	// job has been running does not matter. It works like Release without counting an
-	// attempt, and returns the ids of those jobs, in any order.
+	// attempt, also while the queue is paused, and returns the ids of those jobs, in any
+	// order.
 	//
 	// All programs that share a queue must agree on the time: it is 60 seconds, and each
 	// worker calls this every 30 seconds. A time of zero takes back every active job of
@@ -209,8 +220,8 @@ type Reader interface {
 // A pause holds for every program that shares the store, and stays when they end.
 type Pauser interface {
 	// Pause stops the claims from a queue, also those that wait for a job. Everything
-	// else goes on: jobs can be added and promoted, and claims that were made before can
-	// be confirmed and ended.
+	// else goes on: jobs can be added, promoted and recovered, and claims that were made
+	// before can be confirmed and ended.
 	//
 	// It returns whether this call changed anything: false if the queue was paused already.
 	// The queue does not need to have jobs. It returns an [ErrInvalidQueue] for a name that
@@ -233,7 +244,7 @@ type Waiter interface {
 	// return at least one. It sees each way in which a job becomes ready: added, promoted,
 	// sent to another run, released, recovered, or in a queue that is resumed. How
 	// soon it sees that depends on the store, but it takes no more than a few seconds. It
-	// does not promote jobs, so another goroutine has to call Promote.
+	// need not promote jobs, so another goroutine has to call Promote.
 	//
 	// It returns either jobs or an error, except for a limit below 1, with which it
 	// returns neither at once. It waits until the context is over, and then returns the

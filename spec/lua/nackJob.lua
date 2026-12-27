@@ -5,7 +5,11 @@ local job_id = ARGV[1]
 local mode = ARGV[2]
 local error_json = ARGV[3]
 local delay_ms = tonumber(ARGV[4])
-local now_ms = tonumber(ARGV[5])
+local call_id = ARGV[5]
+
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
 
 
 local function next_arrival(seq_key)
@@ -53,23 +57,13 @@ end
 
 local run_at = mode == 'requeue' and delay_ms > 0 and string.format('%.0f', now_ms + delay_ms) or ''
 
-local function applied_before(job, token)
-  if token == '' or job[3] ~= token then return false end
-  local stored = redis.call('HMGET', hash_key, 'error', 'run_at')
-  if mode == 'requeue' then
-    return job[2] == 'pending' and stored[2] == run_at and (error_json == '' or stored[1] == error_json)
-  end
-  return job[2] == (mode == 'dead' and 'dead' or 'failed') and stored[1] == error_json
-end
-
-local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token', '_arrival', '_scheduled_member')
+local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token', '_arrival', '_scheduled_member', '_nack')
 if not job[1] then return 0 end
+if job[6] == call_id then return 2 end
 local token = ARGV[7]
 local statuses = ARGV[6]
 if not token and (not statuses or statuses == '') then return 0 end
-if token and (job[2] ~= 'active' or (job[3] or '') ~= token) then
-  return applied_before(job, token) and 2 or 0
-end
+if token and (job[2] ~= 'active' or (job[3] or '') ~= token) then return 0 end
 if statuses and statuses ~= '' then
   local matches = false
   for _, status in ipairs(cjson.decode(statuses)) do
@@ -110,20 +104,18 @@ end
 
 if mode == 'dead' then
   require_type(queue_prefix .. ':events:stream', 'stream')
-  local ts = redis.call('TIME')[1]
-  local event = cjson.encode({event='failed', jobId=job_id, error=error_json, ts=ts})
-  redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
+  local entry = redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
   leave_state()
   redis.call('ZADD', dead_key, now_ms, job_id)
-  redis.call('HSET', hash_key, 'status', 'dead', 'error', error_json)
+  redis.call('HSET', hash_key, 'status', 'dead', 'error', error_json, '_nack', call_id)
   redis.call('ZREM', active_key, job_id)
-  redis.call('PUBLISH', queue_prefix .. ':events', event)
+  redis.call('PUBLISH', queue_prefix .. ':events', cjson.encode({event='failed', jobId=job_id, error=error_json, ts=time[1], streamId=entry}))
   return 1
 end
 
 if mode == 'fail' then
   leave_state()
-  redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json)
+  redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json, '_nack', call_id)
   if leaving_dead then redis.call('ZREM', dead_key, job_id) end
   redis.call('ZREM', active_key, job_id)
   return 1
@@ -148,7 +140,7 @@ else
   leave_state()
   arrive(hash_key, ready_key, priority_key, priority, job_id, arrival)
 end
-redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at)
+redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at, '_nack', call_id)
 if error_json ~= '' then redis.call('HSET', hash_key, 'error', error_json) end
 if leaving_dead then redis.call('ZREM', dead_key, job_id) end
 redis.call('ZREM', active_key, job_id)

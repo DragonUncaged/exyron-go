@@ -24,6 +24,7 @@ This folder is the one place where the storage format is written and edited. Pro
 - [Intervals and limits](#intervals-and-limits)
 - [Redis events](#redis-events)
 - [Postgres and SQLite](#postgres-and-sqlite)
+  - [Earlier SQL layouts](#earlier-sql-layouts)
 - [Test vectors](#test-vectors)
 
 ## The files here
@@ -61,7 +62,7 @@ A new major version is one that a program for the old version must not write to.
 - The major version it knows, with any minor version: go on, and leave the marker as it is.
 - Another major version: do not connect. Change nothing the store holds, neither tables nor a setting such as the journal mode of SQLite, and say which version the store holds and which one the program knows. SQLite itself may still move the `-wal` file of a crashed program into the database file when the refused program closes it.
 - A marker that cannot be read counts as another major version: a wrong key type, text that is not JSON, a missing or fractional number, more than one row.
-- No marker, or a table without a row: the store is new, or was filled before there was a marker and holds version 1. Write the marker, unless the program must not change the store. Write it only if there still is none, then go by what the store holds: another program may have been first. On Redis that is `SET ... NX` and a second `GET`, in the SQL stores [one transaction with the tables](#postgres-and-sqlite).
+- No marker, or a table without a row: the store is new, or was filled before there was a marker and holds version 1. Postgres and SQLite can also hold [tables of an earlier layout](#earlier-sql-layouts), which a program refuses. Write the marker, unless the program must not change the store. Write it only if there still is none, then go by what the store holds: another program may have been first. On Redis that is `SET ... NX` and a second `GET`, in the SQL stores [one transaction with the tables](#postgres-and-sqlite).
 
 **While the store is open**, the program reads the marker again every 20 seconds:
 
@@ -75,7 +76,7 @@ Some programs notice too late for that. Stop them before the upgrade:
 
 - One that was suspended or cut off all that time. It can write until its next turn after it is back.
 - One whose calls wait in line for longer than a turn, for example because the store is very slow. The marker is read over the same connections as the jobs, so its turn comes late as well, and the store does not show it.
-- One that may not run `CLIENT LIST` or `CLIENT UNBLOCK` on Redis. Its blocking wait ends only at its own time limit.
+- One that may not run `CLIENT LIST` or `CLIENT UNBLOCK` on Redis: the current wait can run to its timeout, and subsequent blocking waits are capped at one second each after Redis refuses either command. With several queues taking turns on the blocking connection, those waits can add up to a few seconds.
 
 ## The job
 
@@ -87,7 +88,7 @@ A job has the same fields in every store. The name is that of the SQL column. On
 | `queue`, `name` | Text. The queue is named after the job unless the caller says otherwise. No queue may be named `job` or `lock`: [its Redis keys](#redis-keys) would be those of a job or a lock | always set |
 | `payload` | JSON, including `null` | always set |
 | `status` | `pending`, `scheduled`, `active`, `completed`, `failed` or `dead` | always set |
-| `priority` | Number. The highest leaves first; may be negative | 0 |
+| `priority` | Whole number from -2147483648 to 2147483647. The highest leaves first | 0 |
 | `tenant_id`, `idempotency_key` | Text | absent |
 | `schema_version` | [Number](#numbers-in-the-job-record), the version of the payload | absent |
 | `max_retries` | **Runs allowed in total**, the first included. 3 means three runs, not three retries. Not negative; 0 allows one run, like 1 | 3 |
@@ -97,7 +98,7 @@ A job has the same fields in every store. The name is that of the SQL column. On
 | `backoff_jitter` | True or false | absent: true applies |
 | `timeout` | Milliseconds a handler may run. 0 means no limit | 30000 |
 | `workflow_id`, `step_id`, `parent_job_id`, `trace_id`, `span_id` | Text | absent |
-| `run_at` | Due time for a scheduled job or delayed retry. Its effect on claims depends on the store | absent |
+| `run_at` | Due time for a scheduled job or delayed retry. No store hands the job out before it. On Postgres and SQLite the claim checks it; on Redis the job is in `scheduled` until then | absent |
 | `cron` | Cron expression, text | absent |
 | `deadline` | Time | absent |
 | `result` | JSON. `null` is a result; no result is something else | absent |
@@ -112,7 +113,7 @@ Text that is set but empty (`""`) is kept and differs from text that is not set.
 
 **`error`** has `message` (text) and `retryable` (true or false), and may have `code`, `category` (`transient`, `validation`, `rate-limit`, `fatal` or `unknown`) and `stack`, all text. A failed run stores only `message`, which is the reason, and `retryable`, which is true when the job goes back to its queue and false when it does not. The other keys appear only when a caller stores an error of its own, with the job or by an update.
 
-**What a writer refuses.** Before it stores anything: an empty id, a job without a payload, a negative `max_retries`, and a queue named `job` or `lock`, which it also refuses to claim from, pause or recover. Redis checks the destination of `ackAndFetch` before completing the held job. An update may name neither `id`, `queue` nor `status`. The writer enforces these rules because the scripts and schemas do not check them.
+**What a writer refuses.** Before it stores anything: an empty id, a job without a payload, a negative `max_retries`, a job supplied with status `active` (`INVALID_JOB`), a `priority` that is a fraction, not a number or outside 32 bits, and a queue named `job` or `lock`, which it also refuses to claim from, pause or recover. Redis checks the destination of `ackAndFetch` before completing the held job. An update may name neither `id`, `queue` nor `status`, and the same rule holds for its `priority`. In a bulk add or a group of operations, one such priority refuses the whole. The writer enforces these rules because the scripts and schemas do not check them.
 
 **What a reader does with a broken record.** A claimed job with invalid JSON goes to the dead letters with the reason, and the other jobs of the claim are handed out. The Redis adapter also dead-letters a claimed hash with no `payload` field or an `id` that differs from its index id. It uses the index id and the token of the claim. Reading a job without claiming it gives a broken JSON field as not set.
 
@@ -131,26 +132,29 @@ A result is written only when there is one. A completion without a result leaves
 | Arrival number | 19 digits with zeros in front, so that text order is number order. Taken from a counter in Redis |
 | Whole numbers, priority | See [numbers in the job record](#numbers-in-the-job-record) |
 | Numbers in JSON | Node reads them as 64-bit floating point, so whole numbers are exact up to 2^53 - 1. Send larger ones as text |
-| JSON text | UTF-8. Key order and spacing carry no meaning: Postgres changes both in `payload` and `meta` |
+| JSON text | UTF-8. Key order and spacing carry no meaning |
 
 Which clock writes a time matters when machines disagree:
 
 | Clock | Times |
 |-------|-------|
-| The program | `created_at`, `started_at`, `completed_at`, `run_at`, the score of `dead`, the cutoff for promotion, the SQLite claim time and `paused_at`, and the SQL lock expiration |
-| The Redis server | The score of `active`, script-generated claim tokens, the age that recovery checks, `ts` and the expiry of Redis locks |
-| The Postgres server | The check in a claim that `run_at` has passed, `paused_at` and `acquired_at` |
+| The program | `created_at`, `started_at`, `completed_at`, a `run_at` that the caller names as a date, the SQL lock expiration, and on SQLite also the `run_at` of a delayed retry, whether a job is due, `paused_at`, `confirmed_at` and the age that recovery checks |
+| The Redis server | Whether a job is due, the `run_at` of a delayed retry, the scores of `active` and `dead`, script-generated claim tokens, the age that recovery checks, `ts` and the expiry of Redis locks |
+| The Postgres server | Whether a job is due, the `run_at` of a delayed retry, `confirmed_at`, the age that recovery checks, `paused_at` and `acquired_at` |
+
+So a machine whose clock is wrong starts neither a delayed job nor a retry too early or too late, unless the store is SQLite. A date is taken as it is: a program that computes one from its own clock passes the error of that clock on.
 
 ### Numbers in the job record
 
-- Whole numbers are the only values that all three stores take. Redis and SQLite also take a fraction, and a fractional `priority` orders jobs there; Postgres refuses it. A program that writes jobs for more than one kind of store should use whole numbers. In Postgres the largest is 2147483647, which is about 24.8 days in milliseconds.
+- `priority` is a whole number within 32 bits on every store, and a writer refuses any other. A Redis store that was filled before this rule can still hold fractions, which order its jobs.
+- For the other fields, whole numbers are the only values that all three stores take. Redis and SQLite also take a fraction; Postgres refuses it. A program that writes jobs for more than one kind of store should use whole numbers.
+- In Postgres, `attempt`, `max_retries` and `schema_version` go up to 2147483647. `timeout`, `backoff_base` and `backoff_cap` have 64 bits. The Node driver gives those as text, and the package makes numbers of them, exact up to 2^53 - 1.
 - A reader accepts everything that the table says a store can give back.
 
-What happens to a fraction:
+What happens to a fraction in the other fields:
 
 | Field | Redis | SQLite | Postgres |
 |-------|-------|--------|----------|
-| `priority` | Kept and given back | Kept and given back | Refused |
 | `attempt` | Kept, and read as a whole number | Kept and given back | Refused |
 | `max_retries` | Kept, and read as a whole number | Kept and given back | Refused |
 | `schema_version` | Kept and given back | Kept and given back | Refused |
@@ -168,8 +172,8 @@ The scripts keep a job in the one index that its status asks for:
 
 | Status | Index |
 |--------|-------|
-| `pending` | One of `ready`, `priority` and `processing` of its queue; `scheduled` while a retry waits for its delay, and then the record has `_scheduled_member` |
-| `scheduled` | `scheduled`, with `_scheduled_member`. In `ready` or `priority` after an ordinary add with a future `run_at`, a [known fault](#known-format-faults) |
+| `pending` | One of `ready`, `priority` and `processing` of its queue; `scheduled` while a job waits for its time, such as a retry for its delay, and then the record has `_scheduled_member` |
+| `scheduled` | `scheduled`, with `_scheduled_member` |
 | `active` | `active` of its queue |
 | `dead` | `dead` of its queue |
 | `completed`, `failed` | None |
@@ -184,13 +188,14 @@ In the table, **arrive** means assign a new `_arrival` from the queue's `seq`, t
 |--------|-----------------------|-------------------|---------|--------------|
 | [enqueueJob](#enqueuejob) | The job key must not exist. Checks the chosen waiting key type. No pause check | Writes supplied fields, including supplied status, and arrives | `ready` or `priority` in the supplied queue | Nothing |
 | [enqueueJobs](#enqueuejobs) | Checks both supplied waiting key types before reserving arrivals. Each job key must not exist. No pause check | Writes supplied fields and consecutive arrivals | `ready` or `priority` in the supplied queue | Nothing. A refused job changes nothing but uses up its arrival number, unless it is one of a first call that [stores no job](#enqueuejobs) |
-| [scheduleJob](#schedulejob) | The job key must not exist. No pause check | Writes supplied fields (Node supplies `scheduled`), millisecond `run_at` and new `_scheduled_member` from `scheduled-seq` | `scheduled` | Nothing |
-| [promoteJobs](#promotejobs) | Takes delayed scores at most the supplied cutoff, up to the limit. Moves a job only if its record has a queue and names this very member in `_scheduled_member`, and checks that queue's two waiting key types. No pause check | Arrives, sets `pending` and deletes `_scheduled_member`. Keeps `run_at` | `ready` or `priority` in the hash's queue | Each selected delayed member, also one that no record names |
+| [scheduleJob](#schedulejob) | The job key must not exist. Compares the due time with the clock of Redis, unless the job is to wait for a promotion in any case. If it arrives, checks both waiting key types. No pause check | Writes supplied fields, including supplied status. If due, arrives. Otherwise also writes millisecond `run_at` and new `_scheduled_member` from `scheduled-seq` | `ready` or `priority` in the supplied queue if due, otherwise `scheduled` | Nothing |
+| [promoteJobs](#promotejobs) | Takes delayed scores up to the present time of Redis, as many as the limit allows. Moves a job only if its record has a queue and names this very member in `_scheduled_member`, and checks that queue's two waiting key types. No pause check | Arrives, sets `pending` and deletes `_scheduled_member`. Keeps `run_at` | `ready` or `priority` in the hash's queue | Each selected delayed member, also one that no record names |
+| [lookForJobs](#lookforjobs) | As `promoteJobs` for the delayed jobs. Then reads whether the waiting keys of the supplied queues exist | As `promoteJobs` | As `promoteJobs` | As `promoteJobs` |
 | [claimJobs](#claimjobs) | Checks the supplied queue is unpaused and the selected hash has an `id`. Checks neither its queue, status, token nor `run_at` | Claim fields | `active` in the supplied queue | Selected `ready` or `priority` entry, and unusable candidates encountered on the way |
 | [activateJob](#activatejob) | Checks parked id is in `processing`. If its arrival is missing, checks the hash exists. Checks supplied queue pause and whether `priority` should go first. A competing priority hash must have an `id`, and that branch prechecks the active key type. No stored queue, claim status, token or due-time check | Claim fields on the parked job or winning priority job. If paused or a priority job wins, puts back the parked hash if it has a status | `active` for the job claimed, `priority` for a parked job put back | Parked id from `processing` on handling it, including a missing hash. Consumes winning or unusable priority members. A failed put-back or a claim error can leave the parked id in `processing`, where recovery finds it |
 | [ackJob](#ackjob) | Requires `active` and the exact token. An empty token stands for a record without one. No pause check. Active and stream commands require their respective key types | Completion fields | Nothing | `active` in the stored queue. On a thrown error it tries to restore a missing active lease if the hash still says `active` |
 | [ackAndClaim](#ackandclaim) | Same completion guard as `ackJob`. Checks destination pause before claiming. A ready candidate needs a nonempty hash, a priority candidate an `id` field. No claim status, token, queue match or due-time check | Completion fields, and claim fields if there is a next job | `active` in the destination queue when claiming | `active` in the completed hash's queue. Removes the chosen waiting entry and drops unusable candidates. On completion failure it restores a popped ready id, leaves a selected priority member in place and undoes the provisional claim |
-| [nackJob](#nackjob) | Requires stored queue. With a token, an empty one included, requires `active` and the exact token, as in `ackJob`. With the token omitted, requires a status list. A supplied status list must match in all modes. No pause check. Prechecks the types of the keys it will change | `dead` or `fail`: sets terminal status and writes error even if empty. `requeue`: sets `pending`, increments attempt (from 1 if absent), writes nonempty error, and either stores due time and new delayed pointer or clears due time and arrives. All three: with the token omitted, `completion_token` is set to empty | `dead` for dead letter, `scheduled` for positive retry delay, otherwise `ready` or `priority` for immediate retry. None for `fail` | `active` in the stored queue, `dead` when a dead job is retried or failed, and in all modes a waiting job leaves |
+| [nackJob](#nackjob) | Requires stored queue, and a `_nack` other than the id of this call. With a token, an empty one included, requires `active` and the exact token, as in `ackJob`. With the token omitted, requires a status list. A supplied status list must match in all modes. No pause check. Prechecks the types of the keys it will change | `dead` or `fail`: sets terminal status and writes error even if empty. `requeue`: sets `pending`, increments attempt (from 1 if absent), writes nonempty error, and either stores due time and new delayed pointer or clears due time and arrives. All three: write the id of the call to `_nack`, and with the token omitted, `completion_token` is set to empty | `dead` for dead letter, `scheduled` for positive retry delay, otherwise `ready` or `priority` for immediate retry. None for `fail` | `active` in the stored queue, `dead` when a dead job is retried or failed, and in all modes a waiting job leaves |
 | [returnHeldJobs](#returnheldjobs) | Requires `active` and exact token for each id. Checks active key type before returning a match and priority key type before incrementing an attempt. No stored queue or pause check | Puts back and adds the supplied attempt increment if nonzero | `priority` | `active` in supplied queue |
 | [confirmJobs](#confirmjobs) | Requires `active` and exact token for each id. No stored queue or pause check | Nothing | Adds or refreshes id in supplied `active`, using Redis time | Nothing. The script reports the ids that do not match |
 | [recoverJobs](#recoverjobs) | Uses Redis time to select old `active` scores. Active candidates must still have status `active` to be put back. Tries every `processing` id present at entry, requiring a status to put it back. No token, stored queue or pause check | Puts back recoverable hashes with no attempt increment | `priority` for recovered ids | `processing` heads on success or a missing status. Stale `active` members after successful read and, where applicable, successful put-back. Processing errors rotate the id to the tail. Read or put-back errors leave stale active members |
@@ -199,18 +204,20 @@ In the table, **arrive** means assign a new `_arrival` from the queue's `seq`, t
 
 ### SQL state changes
 
-These rules apply to both Postgres and SQLite. An update by id must check its conditions in the same atomic operation as its write. For claim and promotion, the Postgres adapter selects with `FOR UPDATE SKIP LOCKED` and updates in the same transaction. SQLite selects and updates in one transaction. An equivalent implementation must prevent a stale selection from overwriting a competing transition.
+These rules apply to both Postgres and SQLite. An update by id must check its conditions in the same atomic operation as its write. The Postgres adapter claims and promotes with one statement each, which selects with `FOR UPDATE SKIP LOCKED`, updates all jobs it selected and returns them in the order of the selection. The server makes the tokens. SQLite selects and updates in one transaction that begins as a write (`BEGIN IMMEDIATE`), and so does every other transaction that reads and then writes: one that begins as a read fails if another process writes in between. An equivalent implementation must prevent a stale selection from overwriting a competing transition.
 
 | Step | Condition | Writes | What must be atomic |
 |------|-----------|--------|---------------------|
 | Add | Id must be new, or the add is refused. Ordinary enqueue uses the supplied status. The job constructor supplies `scheduled` for a future time and `pending` otherwise | Whole row, with NULL completion token. Explicit scheduling forces `scheduled` and sets `run_at` | Uniqueness check and insert. Bulk add uses one transaction |
-| Claim | Queue matches and is unpaused. Status `pending`, with `run_at` NULL or at most the claim time. Select by `priority DESC, created_at ASC` up to the limit | `active`, caller's `started_at`, new UUID token | Pause check, selection and claim writes in one transaction |
+| Claim | Queue matches and is unpaused. Status `pending`, with `run_at` NULL or at most the claim time. Select by `priority DESC, created_at ASC, seq ASC` up to the limit | `active`, caller's `started_at`, `confirmed_at` as now, new UUID token | Pause check, selection and claim writes. Postgres uses one statement, SQLite one transaction |
 | Complete | By id, status `active` and matching token. Without a token, only a row whose token is NULL | `completed`, caller's `completed_at`, and result if supplied | Guard and update |
-| Fail, retry mode | By id. Status `active` and matching token as for complete, unless the caller supplies no token but the allowed statuses. If allowed statuses are supplied, must match one | `pending`, increments `attempt`, `run_at` is caller time plus delay or NULL without a delay. Replaces error only when a reason was supplied | Guards, increment and update |
+| Fail, retry mode | By id. Status `active` and matching token as for complete, unless the caller supplies no token but the allowed statuses. If allowed statuses are supplied, must match one | `pending`, increments `attempt`, `run_at` is now plus delay, by the clock that [decides when a job is due](#tokens-times-ids-and-numbers), or NULL without a delay. Replaces error only when a reason was supplied | Guards, increment and update |
 | Fail, dead-letter mode | Same guards as retry | `dead`, error JSON from reason or NULL | Guards and update |
 | Fail, terminal mode | Same guards as retry. Purge uses the allowed status `dead` and omits the token | `failed`, error JSON from reason or NULL | Guards and update |
-| Put back | By id, status `active` and matching token | `pending`, clears `started_at` and token to NULL, optionally increments `attempt`. Keeps `run_at` | Guard and update for each job. Postgres uses one batch update, SQLite one transaction |
-| Promote | Status `scheduled` with `run_at` at most the caller's cutoff. Select by ascending `run_at` up to the limit, including paused queues | `pending`. Keeps `run_at` | Selection and update in one transaction |
+| Put back | By id, status `active` and matching token | `pending`, clears `started_at`, `confirmed_at` and token to NULL, optionally increments `attempt`. Keeps `run_at`, `created_at` and `seq`, so the job has its old place | Guard and update for each job. Postgres uses one batch update, SQLite one transaction |
+| Confirm | By id, status `active` and matching token, for all jobs that the process holds in one statement | `confirmed_at` as now | Guard and update. Never wait for a row that another transaction has locked: Postgres skips it (`FOR UPDATE SKIP LOCKED`), it still counts as held, and the next turn confirms it. A job that is no longer active under its token is not held: stop confirming it |
+| Recover | Queue matches, status `active`, `confirmed_at` at least the given age old. No pause check | As put back, without an attempt | Guard and update in one statement. Postgres skips rows that another transaction has locked |
+| Promote | Status `scheduled` with `run_at` at most now, which is the server's time on Postgres and the caller's on SQLite. Select by ascending `run_at` up to the limit, including paused queues | `pending`. Keeps `run_at` | Selection and update. Postgres uses one statement, SQLite one transaction |
 | Replay | By id, from allowed source statuses (`dead` or `failed` according to the caller), with no token | Retry without delay or reason. Sets `pending`, increments attempt and clears `run_at`, keeping the old error | Source status check, increment and update |
 | Update | By id. If a token is supplied, requires `active` and matching token. A missing row is reported and not created. An update naming `id`, `queue` or `status` is refused before anything is written | Supplied `priority`, `attempt`, `result`, `error` and `meta` | Guard and write. SQL adapters run a group of atomic operations in one transaction |
 
@@ -222,7 +229,7 @@ A client that sends a command again after it lost the connection, as ioredis and
 |---------|-------------------------------------|
 | Add, bulk add, schedule | `id`, `queue`, `name` and `created_at` of the record all equal those of the job. A later occurrence of an id in the same bulk add stays refused |
 | Complete | The job is `completed` under this token. The script answers 2 instead of 0 |
-| Retry, dead letter, fail | The job still has this token and the state, error and due time that the call writes. The script answers 2 instead of 0. A replay, retry or purge since then has cleared the token, so the answer is 0 |
+| Retry, dead letter, fail | `_nack` of the record is the id of this call. Each call has a new one, and a call that is sent again keeps its id. The script answers 2 and changes nothing, also if another worker has the retry by then. Once another retry, dead letter or failure has replaced the id, the answer is that of a new call, usually 0 |
 
 Without a dropped connection every refusal stands, 2 included. When the reply of an `ackAndClaim` is lost, the job it claimed is known to nobody: it stays `active`, and recovery puts it back once it is overdue.
 
@@ -236,8 +243,7 @@ A replayed job keeps counting. A job that died on run 3 of 3 becomes attempt 4, 
 
 A later format version will close these faults. Callers must avoid relying on them.
 
-- **Redis can run a job before its due time.** Ordinary enqueue puts a job with a future `run_at` in a ready index even though its hash says `scheduled`. Only explicit scheduling and a positive retry delay add it to the delayed set. Redis claims read the ready indexes without a due-time guard. After a failed handler with a retry delay over one second, `processNext` immediately asks for one promotion with a cutoff of caller time plus the delay plus 100 ms. This can promote any delayed member due by that cutoff, including jobs stored as `scheduled`, before its actual due time. SQL claims still apply their own time guard after promotion.
-- **Redis cannot always recognize a retry that was sent twice.** The [rule](#commands-sent-twice) needs the token in the record. A later claim can replace that token, and a status-only call cannot prove that its first try applied. If the job is in one of the named statuses again when the status-only call is resent, it applies twice, which can take another worker's claim and count one attempt too many. The library itself names only `dead` and `failed`. A writer that names `active` or `pending` should disable automatic resends for those calls.
+- **Redis recognizes only the last retry, dead letter or failure of a job when it is sent twice.** The [rule](#commands-sent-twice) needs the id of the call in the record, and the next such call replaces it. If that happens before the first one arrives again, a call under a token is refused, although it worked. A call that only names statuses applies twice if the job is in one of them, which can take another worker's claim and count one attempt too many. The library itself names only `dead` and `failed`.
 - **Redis key names can still collide.** The key of a job is `<p>:job:<id>`, so a queue whose name starts with `job:` or `lock:` can share a key with a job or lock. For example, `<p>:job:a:ready` is both the ready list of the queue `job:a` and the hash of the job `a:ready`.
 - **A job key that is not a hash stops a Redis claim.** The claim that reaches such an id fails with `WRONGTYPE`. No script makes such a key.
 - **Some Redis claim selectors drop the waiting index entry for a hash missing its `id` field before the adapter can dead-letter it.** If the stored `id` differs from the claimed id, the adapter dead-letters the job. The dead-letter count includes it and the list omits it. Use the claimed id to read or replay it.
@@ -248,7 +254,7 @@ A handler failure is retried or dead-lettered. Status `failed` is used when a re
 
 After a handler fails:
 
-1. **Category.** If the error has a text field `category`, that is the category. Otherwise the message decides, ignoring case, by the first rule that matches: `timeout`, `econnrefused` or `econnreset` in it means `transient`; `validation` or `invalid` means `validation`; `rate limit` means `rate-limit`. Anything else is `unknown`.
+1. **Category.** If the error has a text field `category`, that is the category. Otherwise the message decides, ignoring case, by the first rule that matches: `timeout`, `econnrefused` or `econnreset` in it means `transient`; `validation` or `invalid` means `validation`; `rate limit` means `rate-limit`. Anything else is `unknown`. The text stored for an error without a message is never empty, and does not decide: it names the errors bundled in it, or its code or name, which is `Error` in the vectors.
 2. **Decision.** `fatal` and `validation` are dead-lettered. Any other category, one with an unknown name included, is retried while `attempt < max_retries`, and dead-lettered after that.
 3. **Delay**, from the number of the run that failed:
 
@@ -276,9 +282,9 @@ For a handler failure with backoff up to one second, a worker waits with the job
 |-----|------|---------|------------|
 | `<p>:format` | string | The [format marker](#the-format-marker) | `SET NX` |
 | `<p>:job:<id>` | hash | One [job](#the-redis-job-hash). Never expires | See [Redis state changes](#redis-state-changes) and [commands outside the scripts](#redis-commands-outside-the-scripts) |
-| `<p>:<q>:ready` | list | Ids of the waiting jobs that arrived with priority 0. New ones enter at the left, the next to leave is at the right | In: `enqueueJob`, `enqueueJobs`, `nackJob`, `promoteJobs`. Out: `claimJobs`, `ackAndClaim`, `BRPOPLPUSH`, and `nackJob` and `updateJob` for a waiting job |
-| `<p>:<q>:priority` | sorted set | Waiting jobs with another priority, and jobs handed back, whatever their priority. Score: the priority, negated. Member: arrival number, `:`, id | In: `enqueueJob`, `enqueueJobs`, `nackJob`, `promoteJobs`, `returnHeldJobs`, `recoverJobs`, `activateJob`, `updateJob`. Out: `claimJobs`, `ackAndClaim`, `activateJob`, and `nackJob` and `updateJob` for a waiting job |
-| `<p>:<q>:seq` | string | Counter of arrival numbers for both of the above | `enqueueJob`, `enqueueJobs`, `nackJob`, `promoteJobs`; the scripts that put a job back use it only for a record without an arrival number |
+| `<p>:<q>:ready` | list | Ids of the waiting jobs that arrived with priority 0. New ones enter at the left, the next to leave is at the right | In: `enqueueJob`, `enqueueJobs`, `scheduleJob`, `nackJob`, `promoteJobs`. Out: `claimJobs`, `ackAndClaim`, `BRPOPLPUSH`, and `nackJob` and `updateJob` for a waiting job |
+| `<p>:<q>:priority` | sorted set | Waiting jobs with another priority, and jobs handed back, whatever their priority. Score: the priority, negated. Member: arrival number, `:`, id | In: `enqueueJob`, `enqueueJobs`, `scheduleJob`, `nackJob`, `promoteJobs`, `returnHeldJobs`, `recoverJobs`, `activateJob`, `updateJob`. Out: `claimJobs`, `ackAndClaim`, `activateJob`, and `nackJob` and `updateJob` for a waiting job |
+| `<p>:<q>:seq` | string | Counter of arrival numbers for both of the above | `enqueueJob`, `enqueueJobs`, `scheduleJob`, `nackJob`, `promoteJobs`; the scripts that put a job back use it only for a record without an arrival number |
 | `<p>:<q>:active` | sorted set | Ids of the jobs handed out. Score: when their holder last confirmed them | In: `claimJobs`, `activateJob`, `ackAndClaim`, `confirmJobs`, and `ackJob` when it restores a lease after an error. Out: `ackJob`, `ackAndClaim`, `nackJob`, `returnHeldJobs`, `recoverJobs` |
 | `<p>:<q>:processing` | list | Ids that a blocking wait took and that are not activated yet | In: `BRPOPLPUSH`. Out: `activateJob`, `recoverJobs`, and `nackJob` for a waiting job |
 | `<p>:<q>:dead` | sorted set | Ids of the dead jobs. Score: when they died | In: `nackJob`. Out: `nackJob` |
@@ -333,6 +339,8 @@ An update may also set `priority` and `attempt`, which are fields of their own a
 
 `_scheduled_member` is the job's member in `<p>:scheduled`. It records the member allocated on explicit scheduling or delayed retry. Promotion deletes it, and so does `nackJob` when the job leaves `scheduled`.
 
+`_nack` is the id of the last call of `nackJob` that changed the job. It tells [a call that was sent twice](#commands-sent-twice).
+
 Three rules for readers:
 
 - `run_at` holds milliseconds when it is all digits, and time text otherwise.
@@ -349,11 +357,11 @@ A claim takes the job with the highest priority, and within one priority the one
 
 The claim paths discard missing candidates. The [state table](#redis-state-changes) gives the candidate check for each path.
 
-Each enqueue, retry without a delay and promotion gives a job a new arrival number, behind the jobs that wait. A job that is handed back or recovered keeps its number if it has one, or gets a new one otherwise. That is why it goes into `priority` even with priority 0. Delayed jobs that are due at the same time are promoted in the order in which they were scheduled.
+Each enqueue of a job that is due, retry without a delay and promotion gives a job a new arrival number, behind the jobs that wait. A job that is handed back or recovered keeps its number if it has one, or gets a new one otherwise. That is why it goes into `priority` even with priority 0. Delayed jobs that are due at the same time are promoted in the order in which they were scheduled.
 
 ## Redis scripts
 
-14 scripts, for Redis 6.0.6 or later. "Prefix" is `<p>:` and "job prefix" is `<p>:job:`; other names stand for the keys above. `KEYS` and `ARGV` are in order, and arguments are text.
+15 scripts, for Redis 6.0.6 or later. "Prefix" is `<p>:` and "job prefix" is `<p>:job:`; other names stand for the keys above. `KEYS` and `ARGV` are in order, and arguments are text.
 
 A wrong key type can produce a `WRONGTYPE` error, a per-item refusal in bulk enqueue or a deferred recovery attempt. The [state table](#redis-state-changes) identifies the explicit checks. Redis does not roll back writes already made by a script that errors.
 
@@ -361,7 +369,7 @@ A wrong key type can produce a `WRONGTYPE` error, a per-item refusal in bulk enq
 
 ### enqueueJob
 
-Stores one job with its supplied status and adds it to a waiting index. The ordinary add call can supply `scheduled` when `run_at` is in the future. See [known format faults](#known-format-faults).
+Stores one job with its supplied status and adds it to a waiting index. Claims do not check `run_at`, so a job that has a time must go through [scheduleJob](#schedulejob) instead, also one of a bulk add.
 
 - KEYS: job hash, `seq`, `ready`, `priority`, `queues`
 - ARGV: id, priority, then field and value of each hash field except `_arrival`
@@ -369,7 +377,7 @@ Stores one job with its supplied status and adds it to a waiting index. The ordi
 
 ### enqueueJobs
 
-Stores jobs of one queue in one call. Node sends at most 512 in a call.
+Stores jobs of one queue in one call, none of them with a time. Node sends at most 512 in a call.
 
 - KEYS: job prefix, `seq`, `ready`, `priority`, `queues`
 - ARGV: number of fields, the field names, then for each job: id, priority and the values in the order of the names
@@ -379,10 +387,10 @@ All jobs get consecutive arrival numbers in the order given. A job that is refus
 
 ### scheduleJob
 
-Stores one delayed job.
+Stores one job that has a time. The clock of Redis decides whether that time has come. If it has, the job arrives in its queue at once, otherwise it waits in `scheduled`.
 
-- KEYS: job hash, `scheduled`, `scheduled-seq`, `queues`
-- ARGV: due time in milliseconds, id, the queue's name or an empty text, then field and value of each hash field. The adapter supplies status `scheduled` and includes the same due time as time text in `_ext`
+- KEYS: job hash, `scheduled`, `scheduled-seq`, `queues`, then of the job's queue: `seq`, `ready`, `priority`
+- ARGV: due time in milliseconds, id, the queue's name or an empty text, the priority, then field and value of each hash field. An empty text for the priority makes the job wait for a promotion even if it is due, as a job with status `scheduled` must. The adapter supplies the job's own status, which is `scheduled` for a job made with a future time, and includes the same due time as time text in `_ext`
 - Returns 1, or 0 without a change if the id is taken
 
 ### promoteJobs
@@ -390,10 +398,20 @@ Stores one delayed job.
 Moves delayed jobs that are due to the end of their queues, in the order of their due times.
 
 - KEYS: `scheduled`, job prefix, prefix
-- ARGV: the cutoff in milliseconds, which is normally now, and the most to move
+- ARGV: the most to move
 - Returns the ids that were moved
 
-It serves all queues at once, including paused queues, following the score and hash checks in the [Redis state table](#redis-state-changes).
+The clock of Redis decides what is due. It serves all queues at once, including paused queues, following the score and hash checks in the [Redis state table](#redis-state-changes).
+
+### lookForJobs
+
+What a worker asks for while it [waits for a job](#redis-commands-outside-the-scripts). Moves due jobs as `promoteJobs` does, then tells which queues have a job.
+
+- KEYS: `scheduled`, job prefix, prefix, `paused`
+- ARGV: the most to move, a queue whose pause is asked for or an empty text, then the names of the queues that are waited for
+- Returns 1 if the queue asked for is paused or 0, the number of entries removed from `scheduled`, then the names of those queues that have an entry in `ready` or `priority`
+
+An error while moving jobs sets the removal count to 0 and the script still checks for waiting jobs.
 
 ### claimJobs
 
@@ -445,12 +463,12 @@ Ends a claim without completing the job. Also replays and purges.
   2. mode: `requeue`, `dead` or `fail`
   3. error as JSON, or an empty text for none
   4. delay in milliseconds, used by `requeue`
-  5. now in milliseconds
+  5. an id of this call, new for each call, such as a random UUID. A call that is sent again keeps it
   6. JSON array of the statuses the job may have, or an empty text when a token is supplied
   7. the token, or an empty text for a job that has none. Leave it out only when the caller does not hold the job and names statuses instead
-- Returns 1. Without a change: 2 if the record shows that this very call was applied before, [which matters to a call sent twice](#commands-sent-twice), and 0 if there is no such job or a check failed for any other reason
+- Returns 1. Without a change: 2 if this very call was applied before, [which matters to a call sent twice](#commands-sent-twice), and 0 if there is no such job or a check failed for any other reason
 
-See the [Redis state table](#redis-state-changes) for the three modes, token and status guards, and index changes. Only dead letter sends a `failed` event. Empty terminal error text clears the standalone error value, so an error in `_ext` can show again. No mode changes `started_at`. A call with a token keeps `completion_token`, so that the same call sent again can be recognized; a call without one clears it, so that no late call under the old token is taken for one that was applied.
+See the [Redis state table](#redis-state-changes) for the three modes, token and status guards, and index changes. Only dead letter sends a `failed` event. Empty terminal error text clears the standalone error value, so an error in `_ext` can show again. No mode changes `started_at`. A call with a token keeps `completion_token`, and a call without one clears it.
 
 ### returnHeldJobs
 
@@ -498,14 +516,14 @@ Gives up a lock.
 
 | Purpose | Command |
 |---------|---------|
-| Wait for a job | `BRPOPLPUSH ready processing <seconds>` on a connection of its own, then `activateJob`. Only the `ready` list supplies a job to the blocking command. Try `claimJobs` before waiting and again after a timeout |
+| Wait for a job | `BRPOPLPUSH ready processing <seconds>` on a connection of its own, then `activateJob`. Only the `ready` list supplies a job to the blocking command, so it sees neither `priority` nor `scheduled`. While any queue waits, call [lookForJobs](#lookforjobs) about once a second for all of them, and end the wait of each queue it names. Try `claimJobs` before waiting and again after a wait without a job |
 | Pause, resume, ask | `SADD`, `SREM`, `SISMEMBER` on `<p>:paused` |
 | List queues | `SMEMBERS <p>:queues` |
 | Read and write the [format marker](#the-format-marker) | `GET <p>:format`, and `SET <p>:format <marker> NX` if there is none |
 | Read a job | `HGETALL` |
 | Take a lock | `SET <p>:lock:<name> <token> NX PX <milliseconds>` |
 
-The scheduler plugin elects the process that repeats cron jobs with the lock `exyron:cron-leader`, so its key is `<p>:lock:exyron:cron-leader`. It lasts 60 seconds unless set otherwise.
+No plugin of Exyron takes a lock.
 
 ## Intervals and limits
 
@@ -513,16 +531,17 @@ These must be the same in every program that shares a queue. The first three bel
 
 | What | Value |
 |------|-------|
-| A process confirms the jobs it holds, from claim until it completes, nacks or returns them | every 20 seconds |
-| A worker calls `recoverJobs` for its queue | every 30 seconds |
+| A process confirms the jobs it holds, from claim until it completes, nacks or returns them, on every store | every 20 seconds |
+| A worker recovers the jobs of its queue: `recoverJobs` on Redis, the [Recover step](#sql-state-changes) on Postgres and SQLite | every 30 seconds |
 | Longest time unconfirmed that it passes | 60000 ms |
-| A program reads the [format marker](#the-format-marker) of an open store again, on Postgres and SQLite too | every 20 seconds |
+| A program reads the [format marker](#the-format-marker) of an open store again | every 20 seconds |
 
-With timely polls, a lease becomes recoverable 60 seconds after its last confirmation and can wait up to a further 30 seconds for the next recovery pass. How long a job has run plays no part. Jobs that were claimed and wait in the process for a free slot are confirmed too.
+With timely polls, a lease becomes recoverable 60 seconds after its last confirmation and can wait up to a further 30 seconds for the next recovery pass. How long a job has run plays no part. Jobs that were claimed and wait in the process for a free slot are confirmed too. The hold ends when the process tries to store the outcome, even if that write fails. Recovery runs while the queue is paused or every worker slot is busy.
 
 | What | Value |
 |------|-------|
-| A worker checks promotion for all queues | roughly once a second in its run loop, 20 at most per call. A blocking wait puts it off, by up to 5 seconds unless set otherwise |
+| A worker checks promotion for all queues | roughly once a second in its run loop, 20 at most per call, and again at once if there were 20. A blocking wait on Redis puts this off, and `lookForJobs` takes its place |
+| A process with a blocking wait on Redis calls `lookForJobs` | about once a second for all its queues together, 100 at most per call, and again at once if it removed 100 |
 | The scheduler plugin does the same | once a second, 100 at most |
 | A worker watches for a storage pause | once a second by default |
 | Length of the event stream | 500, trimmed roughly (`MAXLEN ~`) |
@@ -535,47 +554,66 @@ Successful completion and dead letter write an entry in `<p>:<q>:events:stream` 
 
 | | Channel, a JSON object | Stream, fields |
 |---|---|---|
-| Completed | `event` `"completed"`, `jobId`, `result`, `ts` | `event` `completed`, `jobId`, `result` |
-| Dead | `event` `"failed"`, `jobId`, `error`, `ts` | `event` `failed`, `jobId`, `error` |
+| Completed | `event` `"completed"`, `jobId`, `ts`, `streamId` | `event` `completed`, `jobId` |
+| Dead | `event` `"failed"`, `jobId`, `error`, `ts`, `streamId` | `event` `failed`, `jobId`, `error` |
 
-`result` and `error` are JSON inside text, and empty when there is none. A completion without a result repeats the one in the record's `result` field, if any. `ts` is the server's time in whole seconds, as text. An entry in the stream has its time in its id.
+`error` is JSON inside text, and empty when there is none. `ts` is the server's time in whole seconds, as text. `streamId` is the id of the same event's entry in the stream, which has its time in it.
+
+**The result** of a completed job is only in the `result` field of its [record](#the-redis-job-hash). A listener that wants it reads it from there. If the record is gone by then, so is the result, and the event stands without one.
+
+**After a lost connection** a listener subscribes again and then reads the entries after the last `streamId` it has delivered. Then it sends PING on the subscribed connection: once that is answered, every message sent before the read has arrived, also one whose entry the stream had dropped by then. It delivers the entries together with the messages, each `streamId` once and in order. This counts only if the subscription held from before the read until the answer to PING; otherwise the listener reads again. Lost is only what happened without a subscription and was dropped from the stream before the read.
 
 ## Postgres and SQLite
 
-The schemas are [`sql/postgres.sql`](sql/postgres.sql) and [`sql/sqlite.sql`](sql/sqlite.sql). Each creates what is missing and changes nothing that exists.
+The schemas are [`sql/postgres.sql`](sql/postgres.sql) and [`sql/sqlite.sql`](sql/sqlite.sql). Each creates what is missing and changes nothing that exists. The Postgres store needs Postgres 13 or later, where `gen_random_uuid()` is built in.
 
-| Table | Postgres | SQLite | Holds |
-|-------|----------|--------|-------|
-| Jobs | `exyron_jobs` | `jobs` | One row for each job, with the fields of [the job](#the-job) as columns |
-| Locks | `exyron_locks` | `locks` | `key`, `expires_at`, `token`; in Postgres also `acquired_at` |
-| Paused queues | `exyron_paused_queues` | `paused_queues` | `queue`, `paused_at` |
-| [Format marker](#the-format-marker) | `exyron_meta` | `exyron_meta` | One row: `id`, `major`, `minor`, all INTEGER |
+| Table | Holds |
+|-------|-------|
+| Jobs | One row for each job, with the fields of [the job](#the-job) as columns, and `confirmed_at` and `seq` |
+| Locks | `key`, `expires_at`, `token`; in Postgres also `acquired_at` |
+| Paused queues | `queue`, `paused_at` |
+| [Format marker](#the-format-marker) | One row: `id`, `major`, `minor`, all INTEGER |
 
 | Columns | Postgres | SQLite |
 |---------|----------|--------|
 | `id`, `queue`, `name`, `status`, `backoff`, `tenant_id`, `idempotency_key`, `workflow_id`, `step_id`, `parent_job_id`, `trace_id`, `span_id`, `cron`, `completion_token` | TEXT | TEXT |
-| `priority`, `schema_version`, `max_retries`, `attempt`, `backoff_base`, `backoff_cap`, `timeout` | INTEGER | INTEGER, which in SQLite also holds [fractions](#numbers-in-the-job-record) |
+| `priority`, `schema_version`, `max_retries`, `attempt` | INTEGER | INTEGER, which in SQLite also holds [fractions](#numbers-in-the-job-record) |
+| `timeout`, `backoff_base`, `backoff_cap` | BIGINT | INTEGER, as above |
+| `seq` | BIGINT, an identity column | INTEGER PRIMARY KEY, the number of the row |
 | `backoff_jitter` | BOOLEAN | INTEGER, 0 or 1 |
-| `payload`, `meta` | JSONB | TEXT with JSON |
+| `payload`, `meta`, `error` | JSON | TEXT with JSON |
 | `result` | TEXT with JSON | TEXT with JSON |
-| `error` | JSON | TEXT with JSON |
-| `run_at`, `deadline`, `created_at`, `started_at`, `completed_at`, and the times in the other tables | TIMESTAMPTZ | TEXT, time text |
+| `run_at`, `deadline`, `created_at`, `started_at`, `completed_at`, `confirmed_at`, and the times in the other tables | TIMESTAMPTZ | TEXT, time text |
 
 What is not set is NULL. A `result` of JSON `null` is the text `null`.
 
-Postgres refuses the character U+0000 in every TEXT column, `id`, `queue` and `name` included, and in JSONB, so in `payload` and `meta`. In `result` and `error` it stands as the six characters `\u0000` of the JSON text, which TEXT and JSON take, so a handler may return or throw anything.
+**`confirmed_at`** counts only while a job is `active`. Every claim sets it, and the holder refreshes it every 20 seconds. Hand-back and recovery clear it. A program that claims without setting it leaves the job unrecoverable if the value is NULL, or eligible for recovery too early if the value is left over from a claim before a retry.
 
-**Setting up.** The [format marker](#the-format-marker) comes first: if it names another major version, nothing below is done.
+**`seq`** counts up with every row that is added. It orders jobs of one priority that were created in the same millisecond, and it never changes.
+
+Postgres refuses the character U+0000 in every TEXT column, `id`, `queue` and `name` included. In `payload`, `meta`, `result` and `error` it stands as the six characters `\u0000` of the JSON text, which TEXT and JSON take, so these may hold anything.
+
+**Setting up.** If the [format marker](#the-format-marker) names another major version, or the store has [tables of an earlier layout](#earlier-sql-layouts), nothing below is done.
 
 - Postgres, in one `READ COMMITTED` transaction: take the advisory lock `hashtext('exyron_schema')`, read the marker, send the file as one query without parameters, and add the marker's row if there is none. `IF NOT EXISTS` does not make concurrent creation safe, so the file takes that lock itself as well. A program that creates the tables another way must take the same lock.
-- SQLite: read the marker. If there is none, begin an `IMMEDIATE` transaction, read it again, and create the tables and the marker's row in it. Then `PRAGMA journal_mode = WAL`, which SQLite can refuse as busy at once, without its usual wait, while another process opens the same new file: try again. Then the file, which adds tables that an older store lacks, and `PRAGMA foreign_keys = ON`.
+- SQLite: begin an `IMMEDIATE` transaction. Check for the earlier layout and read the marker, then create any missing tables and write the marker if absent. After commit, set `PRAGMA journal_mode = WAL` and `PRAGMA foreign_keys = ON`. Retry the journal mode change if SQLite refuses it because another process is opening the file.
 
 See [SQL state changes](#sql-state-changes) for row guards, writes and transaction boundaries.
 
-- Two jobs of one priority that were created in the same millisecond have no fixed order.
 - A queue exists while it has a row. Counts are exact for every status, and a waiting retry counts as pending.
 - Take a lock: delete the row of that key if it has expired, then insert one, which fails while the lock is held. Release it: delete by key and token.
-- No SQL column records when a job was last confirmed. SQL storage alone leaves a dead process’s jobs `active`. On restart, the crash-recovery plugin can recover the process’s own active jobs from its write-ahead log using their logged tokens. It requeues them by default and can be configured to fail or dead-letter them.
+- The jobs of a dead process come back by the Recover step, at the [intervals](#intervals-and-limits) that hold for every store. The crash-recovery plugin acts on the same jobs when the process starts again: it ends the claims in its write-ahead log under their tokens and counts an attempt when it requeues a job. Whichever comes first changes the row, and the other then finds no active job under that token and does nothing.
+
+### Earlier SQL layouts
+
+Before version 1.0 was final, the tables had no `confirmed_at` and no `seq`, and in SQLite they were called `jobs`, `locks` and `paused_queues`. Their marker, if they have one, says 1.0 too. This version neither reads nor converts them. So that no job is forgotten in them, a program looks for them when it connects, before it writes anything, and refuses the store:
+
+- Postgres: the name `exyron_jobs` leads to a table without a column `confirmed_at`, in any schema of the search path. New tables would be made in the first schema, but until they are, programs with that search path use the one that is there.
+- SQLite: there is a table `jobs` with the columns `completion_token`, `parent_job_id` and `backoff_jitter`, even if it is empty. Any other table `jobs` belongs to an application and is left alone.
+
+Let the earlier version finish its jobs, then stop every program of that version before the first program of this version opens the store. Drop the old jobs table or use an empty store.
+
+If the versions run together, on SQLite each uses its own jobs table and cannot see the other's jobs. Once the earlier program creates its table, the next program of this version that connects will refuse the file. On Postgres an earlier program can claim from the new table without setting `confirmed_at`, leaving the job unrecoverable or eligible for recovery too early.
 
 ## Test vectors
 
@@ -588,13 +626,13 @@ Jobs are written with the names of the Node fields: `maxRetries` for `max_retrie
 | Key | Content |
 |-----|---------|
 | `job` | The job before it is stored. `backoff` `custom` stands for a function |
-| `steps` | What was done, on an empty store: `enqueue`; `schedule`, at `runAt`; `promote`, at `runAt`; `claim`, which must hand out the job as it then reads back; `complete`, with `result` as JSON text; `retry`, `dead` and `fail`, with `reason`, and `delay` in milliseconds; `return`, with `countAttempt`; `update`, with `updates` |
+| `steps` | What was done, on an empty store: `enqueue`; `schedule`, at `runAt`; `promote`, once `runAt` has passed; `claim`, which must hand out the job as it then reads back; `complete`, with `result` as JSON text; `retry`, `dead` and `fail`, with `reason`, and `delay` in milliseconds; `return`, with `countAttempt`; `update`, with `updates` |
 | `stored.redis` | The hash, by field |
-| `stored.postgres` | The row, by column, with times as time text and `payload`, `meta` and `error` as Postgres prints them. `null`: Postgres refuses the job |
+| `stored.postgres` | The row, by column, with times as time text, `payload`, `meta` and `error` as their text, and `timeout`, `backoff_base` and `backoff_cap` as numbers. `null`: Postgres refuses the job |
 | `stored.sqlite` | The row, by column |
 | `read` | The job that every store reads from its stored form |
 
-What no two runs share has a fixed value in `stored` and `read`: the token is `token`, `started_at` is 03:05:00, `completed_at` is 03:06:00 and the `run_at` of a delayed retry is 03:07:00, all on 2026-01-02. Caller-supplied times are compared exactly. Before normalizing a delayed retry time, check that it equals the requested delay added to a moment within the observed retry call. Compare JSON by value. Compare everything else exactly.
+What no two runs share has a fixed value in `stored` and `read`: the token is `token`, `_nack` is `call`, `seq` is 1, `started_at` and `confirmed_at` are 03:05:00, `completed_at` is 03:06:00 and the `run_at` of a delayed retry is 03:07:00, all on 2026-01-02. Caller-supplied times are compared exactly. Before normalizing a delayed retry time, check that it equals the requested delay added to a moment within the observed retry call. Compare JSON by value. Compare everything else exactly.
 
 **`backoff.json`**: `backoff`, `attempt`, and `backoffBase` and `backoffCap` where they are set, with the `delay` before the retry, without jitter.
 

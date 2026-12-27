@@ -1,6 +1,8 @@
 
-CREATE TABLE IF NOT EXISTS jobs (
-  id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS exyron_jobs (
+  -- The order of jobs that were created in the same millisecond. Every index ends with it.
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
   queue TEXT NOT NULL,
   name TEXT NOT NULL,
   payload TEXT NOT NULL,
@@ -30,23 +32,25 @@ CREATE TABLE IF NOT EXISTS jobs (
   completion_token TEXT,
   created_at TEXT NOT NULL,
   started_at TEXT,
-  completed_at TEXT
+  completed_at TEXT,
+  -- When the holder of an active job last said that it still has it
+  confirmed_at TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_jobs_dequeue ON jobs (queue, status, priority DESC, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_jobs_scheduled ON jobs (run_at) WHERE status = 'scheduled';
-CREATE INDEX IF NOT EXISTS idx_jobs_tenant ON jobs (tenant_id, queue, status);
-CREATE INDEX IF NOT EXISTS idx_jobs_idempotency ON jobs (idempotency_key) WHERE idempotency_key IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_jobs_workflow ON jobs (workflow_id) WHERE workflow_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status);
+CREATE INDEX IF NOT EXISTS idx_exyron_jobs_dequeue ON exyron_jobs (queue, status, priority DESC, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_exyron_jobs_scheduled ON exyron_jobs (run_at) WHERE status = 'scheduled';
+CREATE INDEX IF NOT EXISTS idx_exyron_jobs_tenant ON exyron_jobs (tenant_id, queue, status);
+CREATE INDEX IF NOT EXISTS idx_exyron_jobs_idempotency ON exyron_jobs (idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_exyron_jobs_workflow ON exyron_jobs (workflow_id) WHERE workflow_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_exyron_jobs_status ON exyron_jobs (status);
 
-CREATE TABLE IF NOT EXISTS locks (
+CREATE TABLE IF NOT EXISTS exyron_locks (
   key TEXT PRIMARY KEY,
   expires_at TEXT NOT NULL,
   token TEXT
 );
 
-CREATE TABLE IF NOT EXISTS paused_queues (
+CREATE TABLE IF NOT EXISTS exyron_paused_queues (
   queue TEXT PRIMARY KEY,
   paused_at TEXT NOT NULL
 );
