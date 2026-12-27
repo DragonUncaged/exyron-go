@@ -26,8 +26,9 @@ type spoiled struct {
 	area area
 }
 
-func (s spoiled) Spoil(_ context.Context, id string) error {
-	return s.area.do("HSET", s.jobKey(id), "payload", "{broken").Error()
+func (s spoiled) Spoil(ctx context.Context, id string) error {
+	redis := s.area.redis
+	return redis.Do(ctx, redis.B().Hset().Key(s.jobKey(id)).FieldValue().FieldValue("payload", "{broken").Build()).Error()
 }
 
 func TestStorage(t *testing.T) {
@@ -309,10 +310,11 @@ func TestServerThatRepeatsThePassword(t *testing.T) {
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
+				// Each command starts with a line that says how many texts it has, such as *3. The driver
+				// panics when it gets more answers than it has sent commands.
 				for lines := bufio.NewScanner(conn); lines.Scan(); {
-					if lines.Text() == secret {
-						// The driver has sent more commands along, and waits for an answer to each.
-						_, _ = io.WriteString(conn, strings.Repeat("-ERR what is "+secret+"?\r\n", 8))
+					if strings.HasPrefix(lines.Text(), "*") {
+						_, _ = io.WriteString(conn, "-ERR what is "+secret+"?\r\n")
 					}
 				}
 			}()
