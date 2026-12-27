@@ -1,8 +1,7 @@
 // Package exyron will be a job queue that shares its queues with the Node
 // version of Exyron: a job added by one can be run by the other.
 //
-// It can run jobs, but only within one program so far, because the only store is one in
-// memory. What exists is
+// What exists is
 //
 //   - [Task], which binds the name of a job to the types of its input and its result, and to
 //     options such as [Delay] and [MaxAttempts];
@@ -17,11 +16,11 @@
 //   - [Storage], which says what a store of jobs has to do, with the optional parts
 //     [Pauser] and [Waiter];
 //   - the package memstore, a store in memory for tests;
+//   - the package redisstore, a store in Redis, which is a module of its own;
 //   - the package storagetest, which checks a store of your own.
 //
 // A job runs at least once, and in some cases more than once. [Worker] says when, and what a
 // handler has to do about it.
 //
-// There is no way yet to add a job and wait for its result, and no store that shares its jobs with
-// another program: none for Redis, PostgreSQL or SQLite.
+// There is no way yet to add a job and wait for its result, and no store for PostgreSQL or SQLite.
 package exyron

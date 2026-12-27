@@ -1,0 +1,258 @@
+package redisstore
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/redis/rueidis"
+
+	exyron "github.com/DragonUncaged/exyron-go"
+	"github.com/DragonUncaged/exyron-go/internal/fault"
+	"github.com/DragonUncaged/exyron-go/internal/format"
+)
+
+const (
+	batchSize = 512 // jobs for one run of enqueueJobs, as in the Node version
+	groupSize = 512 // batches that are sent together
+)
+
+// batch is one run of a script that adds jobs: scheduleJob for a job that has a time, or
+// enqueueJobs for some of one queue that have none.
+type batch struct {
+	script     script
+	keys, args []string
+	queue      string
+	jobs       []*exyron.Job
+}
+
+// Enqueue implements [exyron.Enqueuer].
+func (s *Store) Enqueue(ctx context.Context, jobs ...*exyron.Job) error {
+	batches, err := s.batches(jobs)
+	if err != nil {
+		return err
+	}
+	if err := s.usable(ctx); err != nil {
+		return err
+	}
+	for group := range slices.Chunk(batches, groupSize) {
+		if err := s.add(ctx, group); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// batches checks all jobs and distributes them. The jobs of a queue keep their order.
+func (s *Store) batches(jobs []*exyron.Job) ([]*batch, error) {
+	var list []*batch
+	growing := map[string]*batch{} // by queue
+	ids := make(map[string]bool, len(jobs))
+	now := time.Now()
+	twice := ""
+	for _, job := range jobs {
+		runAt := roundUp(job.RunAt)
+		fields, err := encode(job, runAt, now)
+		if err != nil {
+			return nil, err
+		}
+		if ids[job.ID] {
+			twice = job.ID
+		}
+		ids[job.ID] = true
+		if !runAt.IsZero() {
+			list = append(list, s.timed(job, runAt, now, fields))
+			delete(growing, job.Queue)
+			continue
+		}
+		b := growing[job.Queue]
+		if b == nil || len(b.jobs) == batchSize {
+			b = s.untimed(job.Queue, fields)
+			growing[job.Queue] = b
+			list = append(list, b)
+		}
+		b.jobs = append(b.jobs, job)
+		b.args = append(b.args, job.ID, valueOf(fields, "priority"))
+		for i := 1; i < len(fields); i += 2 {
+			b.args = append(b.args, fields[i])
+		}
+	}
+	if twice != "" {
+		return nil, fault.New(exyron.ErrJobExists, "%q comes twice in the call", twice)
+	}
+	return list, nil
+}
+
+// encode returns the stored form of a job with the status that it gets.
+func encode(job *exyron.Job, runAt, now time.Time) ([]string, error) {
+	if !runAt.Equal(job.RunAt) {
+		rounded := *job
+		rounded.RunAt = runAt
+		job = &rounded
+	}
+	fields, err := format.Encode(job) // It also checks the job, with the Status that was given.
+	if err != nil {
+		return nil, err
+	}
+	status := exyron.StatusPending
+	if runAt.After(now) {
+		status = exyron.StatusScheduled
+	}
+	fields[indexOf(fields, "status")] = string(status)
+	return fields, nil
+}
+
+// roundUp returns t in whole milliseconds, so that no job is due before its RunAt.
+func roundUp(t time.Time) time.Time {
+	if whole := t.Truncate(time.Millisecond); whole.Before(t) {
+		return whole.Add(time.Millisecond)
+	}
+	return t
+}
+
+// indexOf returns where the value of a field is in a list of names and values.
+func indexOf(fields []string, name string) int {
+	for i := 0; i < len(fields); i += 2 {
+		if fields[i] == name {
+			return i + 1
+		}
+	}
+	panic("redisstore: a stored job has no field " + name)
+}
+
+func valueOf(fields []string, name string) string { return fields[indexOf(fields, name)] }
+
+// untimed returns a batch for the jobs of a queue, without any. All jobs have the same fields.
+func (s *Store) untimed(queue string, fields []string) *batch {
+	args := []string{strconv.Itoa(len(fields) / 2)}
+	for i := 0; i < len(fields); i += 2 {
+		args = append(args, fields[i])
+	}
+	return &batch{
+		script: s.scripts.enqueueJobs,
+		keys:   []string{s.jobPrefix(), s.seq(queue), s.ready(queue), s.priority(queue), s.queues()},
+		args:   args,
+		queue:  queue,
+	}
+}
+
+func (s *Store) timed(job *exyron.Job, runAt, now time.Time, fields []string) *batch {
+	// A job without a priority here waits to be promoted. One that is due arrives in its queue at
+	// once, unless it is not due yet by the clock of Redis.
+	priority := ""
+	if !runAt.After(now) {
+		priority = valueOf(fields, "priority")
+	}
+	queue := job.Queue
+	if _, listed := s.listed.Load(queue); listed {
+		queue = ""
+	}
+	return &batch{
+		script: s.scripts.scheduleJob,
+		keys: []string{
+			s.jobKey(job.ID), s.scheduled(), s.scheduledSeq(), s.queues(),
+			s.seq(job.Queue), s.ready(job.Queue), s.priority(job.Queue),
+		},
+		args:  append([]string{strconv.FormatInt(runAt.UnixMilli(), 10), job.ID, queue, priority}, fields...),
+		queue: job.Queue,
+		jobs:  []*exyron.Job{job},
+	}
+}
+
+// add sends batches together and returns an error for the first job that was not added.
+func (s *Store) add(ctx context.Context, batches []*batch) error {
+	replies := s.send(ctx, batches)
+	// Redis answers in order, so nothing is known about any batch from here on.
+	resent := slices.IndexFunc(replies, hasNoAnswer)
+	if resent < 0 {
+		resent = len(replies)
+	} else {
+		copy(replies[resent:], s.send(ctx, batches[resent:]))
+	}
+	for i, b := range batches {
+		refused, err := b.refused(replies[i])
+		if err != nil {
+			return fmt.Errorf("redisstore: enqueue: %w", err)
+		}
+		if b.script == s.scripts.scheduleJob && len(refused) == 0 {
+			s.listed.Store(b.queue, true)
+		}
+		for _, job := range refused {
+			if i >= resent {
+				added, err := s.isStored(ctx, job)
+				if err != nil {
+					return err
+				}
+				if added {
+					continue
+				}
+			}
+			return fault.New(exyron.ErrJobExists, "%q", job.ID)
+		}
+	}
+	return nil
+}
+
+// send runs the script of each batch once.
+func (s *Store) send(ctx context.Context, batches []*batch) []rueidis.RedisResult {
+	if len(batches) == 1 {
+		b := batches[0]
+		return []rueidis.RedisResult{s.ask(ctx, s.run(ctx, b.script, b.keys, b.args))}
+	}
+	return s.askAll(ctx, len(batches), func() []rueidis.RedisResult {
+		// Both scripts are loaded first. If Redis did not have one of them, the batches with the
+		// other one would be ahead of those before them in the call.
+		commands := []rueidis.Completed{
+			s.client.B().ScriptLoad().Script(s.scripts.enqueueJobs.text).Build(),
+			s.client.B().ScriptLoad().Script(s.scripts.scheduleJob.text).Build(),
+		}
+		loads := len(commands)
+		for _, b := range batches {
+			commands = append(commands, s.command(b.script, b.keys, b.args))
+		}
+		return s.client.DoMulti(ctx, commands...)[loads:]
+	})
+}
+
+// refused reads the reply for a batch and returns the jobs whose ids were taken.
+func (b *batch) refused(reply rueidis.RedisResult) ([]*exyron.Job, error) {
+	values, err := reply.ToArray()
+	if err != nil {
+		// scheduleJob answers with a number: 0 if the id is taken.
+		added, err := reply.ToInt64()
+		if err == nil && added == 0 {
+			return b.jobs, nil
+		}
+		return nil, err
+	}
+	var refused []*exyron.Job
+	for pair := range slices.Chunk(values, 2) {
+		position, err := pair[0].AsInt64()
+		if err != nil {
+			return nil, err
+		}
+		reason, err := pair[1].ToString()
+		if err != nil {
+			return nil, err
+		}
+		job := b.jobs[position-1]
+		if reason != "EXISTS" {
+			return nil, fmt.Errorf("job %q: %s", job.ID, reason)
+		}
+		refused = append(refused, job)
+	}
+	return refused, nil
+}
+
+// isStored reports whether the store holds this very job. If its id is refused after a
+// connection was lost, the first try has added it.
+func (s *Store) isStored(ctx context.Context, job *exyron.Job) (bool, error) {
+	stored, err := s.Job(ctx, job.ID)
+	if err != nil {
+		return false, err
+	}
+	return stored.ID == job.ID && stored.Queue == job.Queue && stored.Name == job.Name &&
+		stored.CreatedAt.Equal(job.CreatedAt.Truncate(time.Millisecond)), nil
+}

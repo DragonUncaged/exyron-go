@@ -27,6 +27,19 @@ jobs:
       matrix:
         # The two versions that the Go team supports
         go: ['1.26', '1.27']
+        # The oldest Redis that is supported, and the newest
+        include:
+          - go: '1.26'
+            redis: redis:6.0.6@sha256:09c33840ec47815dc0351f1eca3befe741d7105b3e95bc8fdb9a7e4985b9e1e5
+          - go: '1.27'
+            redis: redis:8.12.2@sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71
+    services:
+      redis:
+        image: ${{ matrix.redis }}
+        ports: ['6390:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 1s --health-timeout 3s --health-retries 30
+    env:
+      EXYRON_REDIS_URL: redis://localhost:6390
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
