@@ -138,9 +138,14 @@ func (s *session) notify() {
 
 func (s *session) stopping() bool { return s.asking.Err() != nil }
 
+// unusable reports whether an error says that the store cannot be used any more.
+func unusable(err error) bool {
+	return errors.Is(err, ErrFormatMismatch) || errors.Is(err, ErrStoreClosed)
+}
+
 // breakOff ends the session if the store cannot be used any more, and reports whether it did.
 func (s *session) breakOff(err error) bool {
-	if !errors.Is(err, ErrFormatMismatch) && !errors.Is(err, ErrStoreClosed) {
+	if !unusable(err) {
 		return false
 	}
 	s.mu.Lock()
@@ -205,7 +210,7 @@ func (s *session) repeat(name, queue string, step func(context.Context) (time.Du
 		})
 		switch {
 		case s.stopping(), err != nil && s.breakOff(err):
-			return
+			return // breakOff keeps the error, or the end of the session caused it.
 		case err != nil:
 			s.emit(StoreFailed{Call: name, Queue: queue, Err: err})
 			wait = retry.next()
@@ -258,7 +263,7 @@ func (s *session) confirmJobs() {
 		err := s.call(s.calls, s.confirm)
 		switch {
 		case s.calls.Err() != nil, err != nil && errors.Is(err, ErrStoreClosed) && s.breakOff(err):
-			return
+			return // breakOff keeps the error, or the end of the session caused it.
 		case err != nil:
 			s.emit(StoreFailed{Call: "Confirm", Err: err})
 			wait = retry.next()

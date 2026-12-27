@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 )
 
 // Client is what a program uses to add jobs, to look at them, and to pause queues. Make one with
@@ -122,7 +124,7 @@ func checkJobs(jobs []*Job) error {
 		err := checkJob(job)
 		if err == nil {
 			if first, twice := places[job.ID]; twice {
-				err = fmt.Errorf("%w: it has the same ID as job %d", ErrInvalidJob, first+1)
+				err = fault.New(ErrInvalidJob, "it has the same ID as job %d", first+1)
 			}
 			places[job.ID] = i
 		}
@@ -135,7 +137,7 @@ func checkJobs(jobs []*Job) error {
 
 func checkJob(job *Job) error {
 	if job == nil {
-		return fmt.Errorf("%w: it is nil", ErrInvalidJob)
+		return fault.New(ErrInvalidJob, "it is nil")
 	}
 	return job.Validate()
 }

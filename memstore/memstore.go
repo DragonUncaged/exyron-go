@@ -18,6 +18,7 @@ import (
 	"time"
 
 	exyron "github.com/DragonUncaged/exyron-go"
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 )
 
 var (
@@ -124,7 +125,7 @@ func (s *Store) Enqueue(ctx context.Context, jobs ...*exyron.Job) error {
 				}
 				delete(s.jobs, prior.job.ID)
 			}
-			return fmt.Errorf("%w: %q", exyron.ErrJobExists, r.job.ID)
+			return fault.New(exyron.ErrJobExists, "%q", r.job.ID)
 		}
 		s.jobs[r.job.ID] = r.record
 	}
@@ -252,7 +253,7 @@ func (s *Store) claim(q *queue, limit int) []exyron.Claim {
 // Complete implements [exyron.Claimer].
 func (s *Store) Complete(ctx context.Context, claim exyron.Claim, result json.RawMessage) error {
 	if err := exyron.CheckResult(result); err != nil {
-		return err
+		return fmt.Errorf("job %q: %w", claim.Job.ID, err)
 	}
 	if err := s.begin(ctx); err != nil {
 		return err
@@ -260,7 +261,7 @@ func (s *Store) Complete(ctx context.Context, claim exyron.Claim, result json.Ra
 	defer s.mu.Unlock()
 	r := s.end(claim)
 	if r == nil {
-		return lost(claim)
+		return fault.New(exyron.ErrClaimLost, "%q", claim.Job.ID)
 	}
 	r.job.Status = exyron.StatusCompleted
 	r.job.CompletedAt = toMillis(time.Now())
@@ -274,7 +275,7 @@ func (s *Store) Complete(ctx context.Context, claim exyron.Claim, result json.Ra
 func (s *Store) Fail(ctx context.Context, claim exyron.Claim, failure exyron.Failure) error {
 	again := failure.Status == exyron.StatusPending
 	if !again && failure.Status != exyron.StatusDead && failure.Status != exyron.StatusFailed {
-		return fmt.Errorf("a job cannot become %q after a run that failed", failure.Status)
+		return fmt.Errorf("job %q cannot become %q after a run that failed", claim.Job.ID, failure.Status)
 	}
 	var reason *exyron.JobError
 	if failure.Err != nil {
@@ -287,7 +288,7 @@ func (s *Store) Fail(ctx context.Context, claim exyron.Claim, failure exyron.Fai
 	defer s.mu.Unlock()
 	r := s.end(claim)
 	if r == nil {
-		return lost(claim)
+		return fault.New(exyron.ErrClaimLost, "%q", claim.Job.ID)
 	}
 	if reason != nil || !again {
 		r.job.Error = reason
@@ -405,7 +406,7 @@ func (s *Store) Job(ctx context.Context, id string) (*exyron.Job, error) {
 	defer s.mu.Unlock()
 	r := s.jobs[id]
 	if r == nil {
-		return nil, fmt.Errorf("%w: %q", exyron.ErrJobNotFound, id)
+		return nil, fault.New(exyron.ErrJobNotFound, "%q", id)
 	}
 	return clone(&r.job), nil
 }
@@ -507,10 +508,6 @@ func (s *Store) end(claim exyron.Claim) *record {
 		delete(s.queues[r.job.Queue].active, r)
 	}
 	return r
-}
-
-func lost(claim exyron.Claim) error {
-	return fmt.Errorf("%w: %q", exyron.ErrClaimLost, claim.Job.ID)
 }
 
 // records is a heap of jobs, see container/heap. The first one is the next to leave.

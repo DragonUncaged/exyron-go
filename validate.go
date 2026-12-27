@@ -8,6 +8,8 @@ import (
 	"math"
 	"time"
 	"unicode/utf8"
+
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 )
 
 var (
@@ -25,7 +27,7 @@ const maxTime = 8_640_000_000_000_000
 // calls it before it claims from a queue, pauses it or recovers its jobs.
 func CheckQueue(name string) error {
 	if name == "job" || name == "lock" {
-		return fmt.Errorf("%w: the Redis keys of a queue named %q would be those of a %s", ErrInvalidQueue, name, name)
+		return fault.New(ErrInvalidQueue, "the Redis keys of a queue named %q would be those of a %s", name, name)
 	}
 	return nil
 }
@@ -33,7 +35,7 @@ func CheckQueue(name string) error {
 // checkQueueName is CheckQueue for a name that somebody chose, which cannot be empty.
 func checkQueueName(name string) error {
 	if name == "" {
-		return fmt.Errorf("%w: it is empty", ErrInvalidQueue)
+		return fault.New(ErrInvalidQueue, "it is empty")
 	}
 	return CheckQueue(name)
 }
@@ -42,7 +44,7 @@ func checkQueueName(name string) error {
 // JSON in UTF-8. A store calls it before completing a claim.
 func CheckResult(result json.RawMessage) error {
 	if len(result) > 0 && !isJSON(result) {
-		return fmt.Errorf("%w: the result is not valid JSON in UTF-8", ErrInvalidJob)
+		return fault.New(ErrInvalidJob, "the result is not valid JSON in UTF-8")
 	}
 	return nil
 }
@@ -64,37 +66,42 @@ func (j *Job) Validate() error {
 	meta := bytes.TrimLeft(j.Meta, " \t\r\n")
 	switch {
 	case j.ID == "":
-		return fmt.Errorf("%w: the id is empty", ErrInvalidJob)
+		return fault.New(ErrInvalidJob, "the id is empty")
 	case j.Queue == "", j.Name == "":
-		return fmt.Errorf("%w: job %q has no queue or no name", ErrInvalidJob, j.ID)
+		return j.invalid("has no queue or no name")
 	case j.Status != StatusPending && j.Status != StatusScheduled:
-		return fmt.Errorf("%w: job %q has the status %q; a new job is pending or scheduled", ErrInvalidJob, j.ID, j.Status)
+		return j.invalid("has the status %q; a new job is pending or scheduled", j.Status)
 	case j.CreatedAt.IsZero():
-		return fmt.Errorf("%w: job %q has no CreatedAt", ErrInvalidJob, j.ID)
+		return j.invalid("has no CreatedAt")
 	case !isFinite(j.Priority), j.SchemaVersion != nil && !isFinite(*j.SchemaVersion):
-		return fmt.Errorf("%w: job %q has a Priority or SchemaVersion that is no finite number", ErrInvalidJob, j.ID)
+		return j.invalid("has a Priority or SchemaVersion that is no finite number")
 	case len(j.Payload) == 0:
-		return fmt.Errorf("%w: job %q has no payload; use null for none", ErrInvalidJob, j.ID)
+		return j.invalid("has no payload; use null for none")
 	case j.MaxAttempts < 0:
-		return fmt.Errorf("%w: job %q has a negative MaxAttempts (%d)", ErrInvalidJob, j.ID, j.MaxAttempts)
+		return j.invalid("has a negative MaxAttempts (%d)", j.MaxAttempts)
 	case !isJSON(j.Payload):
-		return fmt.Errorf("%w: the payload of job %q is not valid JSON", ErrInvalidJob, j.ID)
+		return fault.New(ErrInvalidJob, "the payload of job %q is not valid JSON", j.ID)
 	}
 	if err := CheckResult(j.Result); err != nil {
 		return fmt.Errorf("job %q: %w", j.ID, err)
 	}
 	if len(j.Meta) > 0 && (!isJSON(j.Meta) || meta[0] != '{') {
-		return fmt.Errorf("%w: the meta of job %q is not a JSON object", ErrInvalidJob, j.ID)
+		return fault.New(ErrInvalidJob, "the meta of job %q is not a JSON object", j.ID)
 	}
 	if name := j.notUTF8(); name != "" {
-		return fmt.Errorf("%w: the %s of job %q is not UTF-8", ErrInvalidJob, name, j.ID)
+		return fault.New(ErrInvalidJob, "the %s of job %q is not UTF-8", name, j.ID)
 	}
 	for _, t := range []time.Time{j.RunAt, j.Deadline, j.CreatedAt, j.StartedAt, j.CompletedAt} {
 		if !storableTime(t) {
-			return fmt.Errorf("%w: job %q has a time that cannot be stored (year %d)", ErrInvalidJob, j.ID, t.Year())
+			return j.invalid("has a time that cannot be stored (year %d)", t.Year())
 		}
 	}
 	return nil
+}
+
+// invalid returns an ErrInvalidJob whose text goes on after the word job and the id.
+func (j *Job) invalid(format string, args ...any) error {
+	return fault.New(ErrInvalidJob, "job %q %w", j.ID, fmt.Errorf(format, args...))
 }
 
 func storableTime(t time.Time) bool {

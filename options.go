@@ -5,6 +5,8 @@ import (
 	"math"
 	"time"
 	"unicode/utf8"
+
+	"github.com/DragonUncaged/exyron-go/internal/fault"
 )
 
 // Option sets one thing about the jobs of a [Task], or about a single job. An option that is
@@ -27,7 +29,9 @@ type settings struct {
 	base, limit *time.Duration
 	jitter      *bool
 
-	err error // the first option that was refused
+	// err is about the first option that was refused. No job is made then, so it does not matter
+	// whether the settings have the refused value.
+	err error
 }
 
 func defaultSettings() settings {
@@ -45,13 +49,30 @@ func (s *settings) apply(options []Option) {
 }
 
 func (s *settings) refuse(format string, args ...any) {
-	s.fail(fmt.Errorf("%w: "+format, append([]any{ErrInvalidJob}, args...)...))
+	s.fail(fault.New(ErrInvalidJob, format, args...))
+}
+
+func (s *settings) notNegative(what string, d time.Duration) {
+	if d < 0 {
+		s.refuse("the %s is negative: %v", what, d)
+	}
 }
 
 func (s *settings) fail(err error) {
 	if s.err == nil {
 		s.err = err
 	}
+}
+
+// refused returns what is wrong with a task of this name, or with one of its jobs.
+func (s *settings) refused(task string) error {
+	if task == "" {
+		return fault.New(ErrInvalidJob, "a task needs a name")
+	}
+	if s.err != nil {
+		return fmt.Errorf("task %q: %w", task, s.err)
+	}
+	return nil
 }
 
 // Defaults resets the settings from earlier options, including those of the task. The job then
@@ -71,15 +92,14 @@ func Defaults() Option {
 // Only a worker that has this queue in its [WorkerConfig] runs the job.
 func Queue(name string) Option {
 	return func(s *settings) {
-		if err := checkQueueName(name); err != nil {
+		switch err := checkQueueName(name); {
+		case err != nil:
 			s.fail(err)
-			return
-		}
-		if !utf8.ValidString(name) {
+		case !utf8.ValidString(name):
 			s.refuse("the queue %q is not UTF-8", name)
-			return
+		default:
+			s.queue = name // not before, since Task.Queue returns it
 		}
-		s.queue = name
 	}
 }
 
@@ -89,7 +109,6 @@ func Priority(n int) Option {
 	return func(s *settings) {
 		if n < math.MinInt32 || n > math.MaxInt32 {
 			s.refuse("the priority %d does not fit in 32 bits", n)
-			return
 		}
 		s.priority = n
 	}
@@ -102,10 +121,7 @@ func Priority(n int) Option {
 // A negative delay is an error. For a time that may have passed already, use At.
 func Delay(d time.Duration) Option {
 	return func(s *settings) {
-		if d < 0 {
-			s.refuse("the delay is negative: %v", d)
-			return
-		}
+		s.notNegative("delay", d)
 		s.delay, s.at = d, time.Time{}
 	}
 }
@@ -116,14 +132,13 @@ func Delay(d time.Duration) Option {
 // The zero time is an error. To undo the At of a task, use Delay(0).
 func At(t time.Time) Option {
 	return func(s *settings) {
-		switch {
-		case t.IsZero():
+		if t.IsZero() {
 			s.refuse("the time to start at is not set")
-		case !storableTime(t):
-			s.refuse("the time to start at cannot be stored (year %d)", t.Year())
-		default:
-			s.at, s.delay = t, 0
 		}
+		if !storableTime(t) {
+			s.refuse("the time to start at cannot be stored (year %d)", t.Year())
+		}
+		s.at, s.delay = t, 0
 	}
 }
 
@@ -133,7 +148,6 @@ func MaxAttempts(n int) Option {
 	return func(s *settings) {
 		if n < 0 || n > math.MaxInt32 {
 			s.refuse("the number of attempts is %d; it must be from 0 to %d", n, math.MaxInt32)
-			return
 		}
 		s.maxAttempts = n
 	}
@@ -143,10 +157,7 @@ func MaxAttempts(n int) Option {
 // [Handler] for what happens at the limit.
 func Timeout(d time.Duration) Option {
 	return func(s *settings) {
-		if d < 0 {
-			s.refuse("the timeout is negative: %v", d)
-			return
-		}
+		s.notNegative("timeout", d)
 		s.timeout = d
 	}
 }
@@ -157,7 +168,6 @@ func BackoffKind(kind Backoff) Option {
 	return func(s *settings) {
 		if kind != BackoffFixed && kind != BackoffLinear && kind != BackoffExponential {
 			s.refuse("there is no backoff %q", kind)
-			return
 		}
 		s.backoff = kind
 	}
@@ -167,10 +177,7 @@ func BackoffKind(kind Backoff) Option {
 // that failed runs again at once.
 func BackoffBase(d time.Duration) Option {
 	return func(s *settings) {
-		if d < 0 {
-			s.refuse("the backoff base is negative: %v", d)
-			return
-		}
+		s.notNegative("backoff base", d)
 		s.base = &d
 	}
 }
@@ -178,10 +185,7 @@ func BackoffBase(d time.Duration) Option {
 // BackoffCap is the longest delay between two runs, before jitter. The default is 5 minutes.
 func BackoffCap(d time.Duration) Option {
 	return func(s *settings) {
-		if d < 0 {
-			s.refuse("the backoff cap is negative: %v", d)
-			return
-		}
+		s.notNegative("backoff cap", d)
 		s.limit = &d
 	}
 }

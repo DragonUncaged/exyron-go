@@ -129,9 +129,8 @@ func refusesInvalidJobs(c *check) {
 		good, refused := c.job(), c.job()
 		bad.change(refused)
 		c.is(c.store.Enqueue(c.ctx, good, refused), bad.want, "Enqueue of a good job and one with "+name)
-		if _, err := c.store.Job(c.ctx, good.ID); err == nil {
-			c.broken("the good job beside one with %s was added", name)
-		}
+		_, err := c.store.Job(c.ctx, good.ID)
+		c.is(err, exyron.ErrJobNotFound, "Job for the good job beside one with "+name)
 	}
 	if claims := c.claim(20); len(claims) > 0 {
 		c.broken("%d jobs of the refused calls can be claimed", len(claims))
