@@ -1,35 +1,101 @@
 # exyron-go
 
-Go version of the Exyron job queue. It is being built to share queues with the Node version, so that a job added from one can be run by the other.
-
-Status: early work in progress. What exists is the job itself, with its stored form on Redis and the rules for retries, the interface of a store, a store in memory for tests, and the worker that runs jobs. There is no client yet, and no store for Redis, PostgreSQL or SQLite, so jobs can only run in the program that adds them, and nothing is released.
-
-## Worker
-
-A worker takes jobs from its queues, runs a handler for each and stores the outcome:
+A job queue for Go. One part of a program adds jobs, another part runs them, and a job that fails gets another run.
 
 ```go
-worker, err := exyron.NewWorker(store, exyron.WorkerConfig{
-	Queues: map[string]int{"mail": 20}, // at most 20 jobs at once
-})
-if err != nil {
-	return err
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	exyron "github.com/DragonUncaged/exyron-go"
+	"github.com/DragonUncaged/exyron-go/memstore"
+)
+
+type Mail struct {
+	To string `json:"to"`
 }
-err = worker.Handle("mail", func(ctx context.Context, job *exyron.Job) (json.RawMessage, error) {
-	return nil, send(ctx, job.Payload)
-})
-if err != nil {
-	return err
+
+// SendMail is known to the part that adds jobs and to the part that runs them.
+var SendMail = exyron.NewTask[Mail, exyron.None]("mail.send", exyron.MaxAttempts(5))
+
+func main() {
+	ctx, stop := context.WithCancel(context.Background())
+	store := memstore.New()
+
+	client, err := exyron.NewClient(store, exyron.ClientConfig{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := SendMail.Enqueue(ctx, client, Mail{To: "ada@example.com"}); err != nil {
+		log.Fatal(err)
+	}
+
+	worker, err := exyron.NewWorker(store, exyron.WorkerConfig{
+		Queues: map[string]int{SendMail.Queue(): 20}, // at most 20 jobs at once
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	err = exyron.Handle(worker, SendMail, exyron.NoResult(func(ctx context.Context, mail Mail) error {
+		fmt.Println("mail to", mail.To)
+		stop() // A real program goes on until it is asked to stop.
+		return nil
+	}))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := worker.Run(ctx); err != nil {
+		log.Fatal(err)
+	}
 }
-return worker.Run(ctx) // until ctx ends; then running jobs have 25 seconds to finish
 ```
 
-Two things to know before writing a handler:
+## What does not exist yet
 
-- **A job can run more than once**, for example after a crash or when the store cannot be reached for a minute. Do the work in a way that can be repeated.
+This is early work and nothing is released. The goal is to share queues with the Node version of Exyron, so that a job added from one can be run by the other. Still missing:
+
+- **A store for Redis, PostgreSQL or SQLite.** The only store keeps its jobs in memory, so jobs run only in the program that adds them, and are gone when it ends.
+- **Adding a job and waiting for its result.** Until then, `client.Job` reads a job with its status and result.
+- Tools for the dead letters, repeated jobs, and gRPC.
+
+## Adding jobs
+
+A task binds the name of a job to the types of its input and result. Options such as `Queue`, `Priority`, `Delay`, `At`, `MaxAttempts` and `Timeout` can be given for the task and for a single job, where the job wins:
+
+```go
+job, err := SendMail.Enqueue(ctx, client, Mail{To: "ada@example.com"}, exyron.Delay(time.Hour))
+```
+
+To add several jobs in one call, make each with `NewJob` and pass them all to `client.Enqueue`. They can be of different tasks.
+
+**After an error, add the same job again, not a new one.** When a connection breaks, nobody can tell whether the store took the job. `Enqueue` returns the job with the error for this case:
+
+```go
+if err != nil && job != nil {
+	err = client.Enqueue(ctx, job) // exyron.ErrJobExists means that the first try worked
+}
+```
+
+A second call of `SendMail.Enqueue` would make another job, and both could run. The documentation of `Client.Enqueue` says what each error means.
+
+## Running jobs
+
+The handler of a task is an ordinary function, `func(ctx context.Context, in In) (Out, error)`, that a test can call without a queue. Three things to know before writing one:
+
+- **A job can run more than once**, for example after a crash or when the store cannot be reached for a minute. Do the work in a way that can be repeated. `exyron.JobFromContext(ctx)` gives the job, whose ID is the same in each run.
 - **Pass `ctx` on.** It ends when the job has run for too long or the worker has to stop. A handler that ignores it goes on in the background, and what it returns is ignored.
+- **The error decides what follows.** Any error gives the job another run after a delay, until `MaxAttempts` is reached. `exyron.Permanent(err)` gives it up at once, and `exyron.RetryAfter(d, err)` names the delay. A payload that does not fit `In` is given up without calling the function.
 
-The documentation of `Worker` and `Handler` has the details. `ExampleWorker` is a complete program.
+If the input has a `Validate() error` method, it is called when a job is made and again before it runs.
+
+A worker stops when the context of `Run` ends. Running jobs then have 25 seconds to finish, unless `ShutdownTimeout` says otherwise.
+
+## Middleware
+
+`WorkerConfig.Middleware` goes around the handler of each job, in the way that is known from `net/http`: code after `next` sees the result or the error. `ClientConfig.Middleware` goes around adding jobs, once for each call. `ExampleMiddleware` and `ExampleEnqueueMiddleware` show one of each.
 
 ## Stores
 
@@ -51,7 +117,7 @@ go test -race ./...
 golangci-lint run
 ```
 
-The tests need no database. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. Two tests do random things for a moment, or for as long as `EXYRON_RANDOM_RUN` says: `TestRandomUse` in `memstore` lets many goroutines use one store, and `TestRandomTrouble` runs workers on a store that fails. For example: `EXYRON_RANDOM_RUN=1m go test -race -run RandomTrouble .` The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
+The tests need no database. One of them runs the program at the top of this file. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. Two tests do random things for a moment, or for as long as `EXYRON_RANDOM_RUN` says: `TestRandomUse` in `memstore` lets many goroutines use one store, and `TestRandomTrouble` runs workers on a store that fails. For example: `EXYRON_RANDOM_RUN=1m go test -race -run RandomTrouble .` The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
 
 ## The storage format
 

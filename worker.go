@@ -41,7 +41,35 @@ const defaultShutdownTimeout = 25 * time.Second
 // must be able to cope with that. [Worker] says when it happens.
 //
 // The job belongs to the handler, which may change it. That changes nothing in the store.
+//
+// [Handle] takes a function with types of your own instead.
 type Handler func(ctx context.Context, job *Job) (result json.RawMessage, err error)
+
+// Middleware does something before and after a job runs, or instead of it. It has the shape that is
+// known from net/http:
+//
+//	func logged(next exyron.Handler) exyron.Handler {
+//		return func(ctx context.Context, job *exyron.Job) (json.RawMessage, error) {
+//			result, err := next(ctx, job)
+//			log.Println(job.Name, job.ID, err)
+//			return result, err
+//		}
+//	}
+//
+// It is called once for each name, by [Worker.Handle] or [Handle], and returns a function that runs
+// for each job, in several goroutines at once.
+//
+// What next returns is the outcome of the handler, also when the payload did not fit the input of a
+// [Task]. A panic in the handler, or in a middleware further in, comes out of next as a
+// [*PanicError]. After the end of ctx, next returns its [context.Cause] without calling
+// anything.
+//
+// What the function returns counts as if the handler had returned it, a panic of its own included.
+// To keep a [Permanent] or [RetryAfter] error working, return it or wrap it. The function runs
+// within the Timeout of the job.
+//
+// A job whose name has no handler goes to the dead letters without passing a middleware.
+type Middleware func(next Handler) Handler
 
 // WorkerConfig says what a [Worker] works on.
 type WorkerConfig struct {
@@ -51,6 +79,9 @@ type WorkerConfig struct {
 	//
 	// The worker starts a goroutine for each slot.
 	Queues map[string]int
+
+	// Middleware runs around the handler of every job. The first one is the outermost.
+	Middleware []Middleware
 
 	// ShutdownTimeout is how long running jobs may go on after the context of
 	// [Worker.Run] ended. Zero means 25 seconds. Run can take up to 5 seconds more to tell
@@ -73,7 +104,7 @@ type WorkerConfig struct {
 }
 
 // Worker takes jobs from a store, runs the [Handler] for each and stores the outcome. Make one
-// with [NewWorker], add handlers with [Worker.Handle], and start it with [Worker.Run].
+// with [NewWorker], add handlers with [Handle] or [Worker.Handle], and start it with [Worker.Run].
 //
 // While it runs, it also keeps the jobs moving for every program that shares the store: jobs
 // whose RunAt has come go to their queues, and jobs of a program that is gone are put back.
@@ -122,10 +153,7 @@ func NewWorker(store Storage, config WorkerConfig) (*Worker, error) {
 	}
 	queues := make(map[string]int, len(config.Queues))
 	for name, slots := range config.Queues {
-		if name == "" {
-			return nil, fmt.Errorf("%w: it is empty", ErrInvalidQueue)
-		}
-		if err := CheckQueue(name); err != nil {
+		if err := checkQueueName(name); err != nil {
 			return nil, err
 		}
 		if slots < 1 {
@@ -134,6 +162,12 @@ func NewWorker(store Storage, config WorkerConfig) (*Worker, error) {
 		queues[name] = slots
 	}
 	config.Queues = queues
+	config.Middleware = slices.Clone(config.Middleware)
+	for _, middleware := range config.Middleware {
+		if middleware == nil {
+			return nil, errors.New("a middleware of the worker is nil")
+		}
+	}
 	if config.ShutdownTimeout < 0 {
 		return nil, fmt.Errorf("the shutdown timeout is negative: %v", config.ShutdownTimeout)
 	}
@@ -145,7 +179,7 @@ func NewWorker(store Storage, config WorkerConfig) (*Worker, error) {
 
 // Handle sets the handler for the jobs with this name, whatever their queue. It returns an
 // error if the name is empty or has a handler already, if handler is nil, and once
-// [Worker.Run] was called.
+// [Worker.Run] was called. For a function with types of your own, use [Handle].
 //
 // A job whose name has no handler goes to the dead letters. So programs that know different
 // jobs need different queues.
@@ -161,6 +195,15 @@ func (w *Worker) Handle(name string, handler Handler) error {
 		return fmt.Errorf("the handler for %q comes too late: the worker was started", name)
 	case w.handlers[name] != nil:
 		return fmt.Errorf("there are two handlers for %q", name)
+	}
+	for _, middleware := range slices.Backward(w.config.Middleware) {
+		next := handler
+		handler = middleware(func(ctx context.Context, job *Job) (json.RawMessage, error) {
+			return protect(ctx, next, job)
+		})
+		if handler == nil {
+			return fmt.Errorf("a middleware returned nil for %q", name)
+		}
 	}
 	w.handlers[name] = handler
 	return nil

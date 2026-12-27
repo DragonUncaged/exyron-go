@@ -329,7 +329,7 @@ func (q *workQueue) run(a *attempt, leftBehind func()) {
 	result, err = protect(ctx, handler, a.job)
 }
 
-// protect calls a handler and turns a panic into an error.
+// protect calls a handler, unless ctx is over, and turns a panic into an error.
 func protect(ctx context.Context, handler Handler, job *Job) (result json.RawMessage, err error) {
 	defer func() {
 		if value := recover(); value != nil {
