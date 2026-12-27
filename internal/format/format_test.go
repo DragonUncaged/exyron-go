@@ -100,6 +100,18 @@ func TestNumbers(t *testing.T) {
 	}
 }
 
+// No writer stores such a priority any more, but a store that was filled before can hold one.
+func TestDecodeReadsAFractionalPriority(t *testing.T) {
+	hash := map[string]string{"id": "a", "payload": "1", "priority": "1.5"}
+	claimed, err := claimOne(t, "a", claimData(t, hash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read := Decode(hash); claimed.Priority != 1.5 || read.Priority != 1.5 {
+		t.Errorf("1.5 reads as %v from a claim and %v from the hash", claimed.Priority, read.Priority)
+	}
+}
+
 func TestParseWhole(t *testing.T) {
 	for text, want := range map[string]int{
 		"3": 3, "2.5": 2, "-2.5": -2, "+7": 7, "\t8\n": 8, "1e-7": 1, "1e+21": 1, "007": 7, "5runs": 5,

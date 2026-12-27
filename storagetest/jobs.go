@@ -122,6 +122,8 @@ func refusesInvalidJobs(c *check) {
 		"no payload":             {func(j *exyron.Job) { j.Payload = nil }, exyron.ErrInvalidJob},
 		"an empty id":            {func(j *exyron.Job) { j.ID = "" }, exyron.ErrInvalidJob},
 		"a negative MaxAttempts": {func(j *exyron.Job) { j.MaxAttempts = -1 }, exyron.ErrInvalidJob},
+		"a priority of 1.5":      {func(j *exyron.Job) { j.Priority = 1.5 }, exyron.ErrInvalidJob},
+		"a priority of 2^31":     {func(j *exyron.Job) { j.Priority = 1 << 31 }, exyron.ErrInvalidJob},
 		"a payload not in JSON":  {func(j *exyron.Job) { j.Payload = json.RawMessage("{") }, exyron.ErrInvalidJob},
 		"the queue job":          {func(j *exyron.Job) { j.Queue = "job" }, exyron.ErrInvalidQueue},
 		"the queue lock":         {func(j *exyron.Job) { j.Queue = "lock" }, exyron.ErrInvalidQueue},

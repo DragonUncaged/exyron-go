@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -166,6 +167,7 @@ func faults() map[string]map[string]func(*broken) {
 					return nil
 				}
 			},
+			"rounds a priority": changeAdded(func(j *exyron.Job) { j.Priority = math.Trunc(j.Priority) }),
 			"cannot say whether a job was added": func(b *broken) {
 				b.job = func(context.Context, string) (*exyron.Job, error) { return nil, errUnreadable }
 			},
@@ -249,14 +251,8 @@ func faults() map[string]map[string]func(*broken) {
 			"gives no token": changeClaimed(func(c *exyron.Claim) { c.Token = "" }),
 		},
 		"Claim/order": {
-			"ignores priorities": changeAdded(func(j *exyron.Job) { j.Priority = 0 }),
-			"adds the last job first": func(b *broken) {
-				b.enqueue = func(ctx context.Context, jobs ...*exyron.Job) error {
-					jobs = slices.Clone(jobs)
-					slices.Reverse(jobs)
-					return b.Store.Enqueue(ctx, jobs...)
-				}
-			},
+			"ignores priorities":      changeAdded(func(j *exyron.Job) { j.Priority = 0 }),
+			"adds the last job first": addBackwards,
 			"returns the jobs of a call in another order": func(b *broken) {
 				b.claim = func(ctx context.Context, queue string, limit int) ([]exyron.Claim, error) {
 					claims, err := b.Store.Claim(ctx, queue, limit)
@@ -264,6 +260,9 @@ func faults() map[string]map[string]func(*broken) {
 					return claims, err
 				}
 			},
+		},
+		"Claim/order in a millisecond": {
+			"adds the last job first": addBackwards,
 		},
 		"Claim/limit": {
 			"claims one more": func(b *broken) {
@@ -724,6 +723,14 @@ func faults() map[string]map[string]func(*broken) {
 			},
 		},
 		"Pause/everything else goes on": {
+			"does not recover": func(b *broken) {
+				b.recover = func(ctx context.Context, queue string, d time.Duration) ([]string, error) {
+					if paused, _ := b.Store.Paused(ctx, queue); paused {
+						return nil, nil
+					}
+					return b.Store.Recover(ctx, queue, d)
+				}
+			},
 			"refuses outcomes": func(b *broken) {
 				b.complete = func(ctx context.Context, claim exyron.Claim, result json.RawMessage) error {
 					if paused, _ := b.Store.Paused(ctx, claim.Job.Queue); paused {
@@ -811,6 +818,15 @@ func faults() map[string]map[string]func(*broken) {
 				}
 			},
 		},
+	}
+}
+
+// addBackwards adds the jobs of a call in the reverse order.
+func addBackwards(b *broken) {
+	b.enqueue = func(ctx context.Context, jobs ...*exyron.Job) error {
+		jobs = slices.Clone(jobs)
+		slices.Reverse(jobs)
+		return b.Store.Enqueue(ctx, jobs...)
 	}
 }
 

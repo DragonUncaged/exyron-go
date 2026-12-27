@@ -54,7 +54,8 @@ const (
 //
 // A pointer is nil when the field is not set, which is not the same as empty text
 // or zero. A time that is not set is the zero time. Times are kept to the millisecond.
-// Durations are stored in whole milliseconds, rounded away from zero.
+// Durations are stored in whole milliseconds, rounded away from zero. The format allows
+// longer ones than the 292 years of a [time.Duration], which stands for them then.
 type Job struct {
 	// ID is unique in the store. It is any text that is not empty: do not take it
 	// apart, and do not sort by it.
@@ -69,8 +70,9 @@ type Job struct {
 	// RunAt is still to come.
 	Status Status
 
-	// Priority decides who goes first: the highest does. It may be negative. Use
-	// whole numbers, since Postgres refuses others.
+	// Priority decides who goes first: the highest does. It is a whole number that fits
+	// in 32 bits, and may be negative. Only a job that an early version of the Node
+	// package stored on Redis can have another one, which is read as it is.
 	Priority float64
 	// Attempt is the number of the run this is, or will be. The first is 1.
 	Attempt int

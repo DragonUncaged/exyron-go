@@ -104,6 +104,7 @@ func TestOutcomes(t *testing.T) {
 		"an error":                     {handler: fails(io.EOF), status: exyron.StatusPending, delay: time.Second, message: "EOF"},
 		"the last error":               {handler: fails(io.EOF), change: last, status: exyron.StatusDead, message: "EOF"},
 		"a permanent error":            {handler: fails(fmt.Errorf("no: %w", exyron.Permanent(io.EOF))), status: exyron.StatusDead, message: "no: EOF"},
+		"an error without a text":      {handler: fails(errors.New("")), status: exyron.StatusPending, delay: time.Second, message: "Error"},
 		"another run":                  {handler: fails(exyron.RetryAfter(time.Minute, nil)), change: last, status: exyron.StatusPending, delay: time.Minute},
 		"a panic":                      {handler: func(context.Context, *exyron.Job) (json.RawMessage, error) { panic("oh no") }, status: exyron.StatusPending, delay: time.Second, message: "panic: oh no"},
 		"a panic with nil":             {handler: func(context.Context, *exyron.Job) (json.RawMessage, error) { panic(nil) }, status: exyron.StatusPending, delay: time.Second, message: "panic called with nil"}, //nolint:govet // on purpose

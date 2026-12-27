@@ -56,9 +56,9 @@ func CheckResult(result json.RawMessage) error {
 // It refuses a queue that CheckQueue refuses, an empty id, a missing payload and a
 // negative MaxAttempts. It also refuses what a job that was built by hand can get
 // wrong: an empty queue or name, a status that is neither pending nor scheduled, no
-// CreatedAt, a Priority or SchemaVersion that is no finite number, JSON that is not
-// valid, a Meta that is not an object, any text that is not UTF-8, and a time that a
-// JavaScript Date cannot hold.
+// CreatedAt, a Priority that is not whole or does not fit in 32 bits, a SchemaVersion
+// that is no finite number, JSON that is not valid, a Meta that is not an object, any
+// text that is not UTF-8, and a time that a JavaScript Date cannot hold.
 func (j *Job) Validate() error {
 	if err := CheckQueue(j.Queue); err != nil {
 		return err
@@ -73,8 +73,10 @@ func (j *Job) Validate() error {
 		return j.invalid("has the status %q; a new job is pending or scheduled", j.Status)
 	case j.CreatedAt.IsZero():
 		return j.invalid("has no CreatedAt")
-	case !isFinite(j.Priority), j.SchemaVersion != nil && !isFinite(*j.SchemaVersion):
-		return j.invalid("has a Priority or SchemaVersion that is no finite number")
+	case !isPriority(j.Priority):
+		return j.invalid("has the Priority %v; it must be a whole number from %d to %d", j.Priority, math.MinInt32, math.MaxInt32)
+	case j.SchemaVersion != nil && !isFinite(*j.SchemaVersion):
+		return j.invalid("has a SchemaVersion that is no finite number")
 	case len(j.Payload) == 0:
 		return j.invalid("has no payload; use null for none")
 	case j.MaxAttempts < 0:
@@ -142,6 +144,11 @@ func (j *Job) notUTF8() string {
 		}
 	}
 	return ""
+}
+
+// isPriority reports whether f is a whole number that fits in 32 bits. NaN is none.
+func isPriority(f float64) bool {
+	return f == math.Trunc(f) && f >= math.MinInt32 && f <= math.MaxInt32
 }
 
 func isFinite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
