@@ -1,7 +1,9 @@
 package redisstore
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -37,12 +39,17 @@ func (s *Store) Enqueue(ctx context.Context, jobs ...*exyron.Job) error {
 	if err := s.usable(ctx); err != nil {
 		return err
 	}
+	var taken error // the first one
 	for group := range slices.Chunk(batches, groupSize) {
-		if err := s.add(ctx, group); err != nil {
+		err := s.add(ctx, group)
+		switch {
+		case errors.Is(err, exyron.ErrJobExists): // The jobs of the other groups are still added.
+			taken = cmp.Or(taken, err)
+		case err != nil:
 			return err
 		}
 	}
-	return nil
+	return taken
 }
 
 // batches checks all jobs and distributes them. The jobs of a queue keep their order.
@@ -161,7 +168,8 @@ func (s *Store) timed(job *exyron.Job, runAt, now time.Time, fields []string) *b
 	}
 }
 
-// add sends batches together and returns an error for the first job that was not added.
+// add sends batches together. It returns an ErrJobExists for the first job whose id is taken, but
+// only if all others were added.
 func (s *Store) add(ctx context.Context, batches []*batch) error {
 	replies := s.send(ctx, batches)
 	// Redis answers in order, so nothing is known about any batch from here on.
@@ -171,6 +179,7 @@ func (s *Store) add(ctx context.Context, batches []*batch) error {
 	} else {
 		copy(replies[resent:], s.send(ctx, batches[resent:]))
 	}
+	var taken error
 	for i, b := range batches {
 		refused, err := b.refused(replies[i])
 		if err != nil {
@@ -189,10 +198,10 @@ func (s *Store) add(ctx context.Context, batches []*batch) error {
 					continue
 				}
 			}
-			return fault.New(exyron.ErrJobExists, "%q", job.ID)
+			taken = cmp.Or(taken, fault.New(exyron.ErrJobExists, "%q", job.ID))
 		}
 	}
-	return nil
+	return taken
 }
 
 // send runs the script of each batch once.

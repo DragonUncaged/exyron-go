@@ -108,6 +108,23 @@ func TestEnqueueMany(t *testing.T) {
 	}
 }
 
+// A taken id does not keep the other jobs out, also when the call is sent in more than one part.
+func TestTakenIDAmongMany(t *testing.T) {
+	a := newArea(t)
+	store := a.open("")
+	jobs := []*exyron.Job{a.add(store)}
+	for range groupSize + 1 {
+		job := newJob()
+		job.RunAt = time.Now().Add(time.Hour) // Each job with a time is a batch of its own.
+		jobs = append(jobs, job)
+	}
+	a.is(store.Enqueue(t.Context(), jobs...), exyron.ErrJobExists)
+	n, err := a.do("ZCARD", store.scheduled()).ToInt64()
+	if a.ok(err); n != groupSize+1 {
+		t.Errorf("%d jobs are scheduled, want %d", n, groupSize+1)
+	}
+}
+
 func TestIDTwiceInOneCall(t *testing.T) {
 	a := newArea(t)
 	store := a.open("")
