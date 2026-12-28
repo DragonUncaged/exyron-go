@@ -13,6 +13,7 @@ import (
 	exyron "github.com/DragonUncaged/exyron-go"
 	"github.com/DragonUncaged/exyron-go/internal/fault"
 	"github.com/DragonUncaged/exyron-go/internal/millis"
+	"github.com/DragonUncaged/exyron-go/internal/nodejson"
 )
 
 // packed is the _ext field: a JSON object with the fields that are seldom read.
@@ -100,16 +101,15 @@ func pack(job *exyron.Job) (string, error) {
 		ext.Result = job.Result
 	}
 
-	var text bytes.Buffer
-	encoder := json.NewEncoder(&text)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(ext); err != nil {
+	var room [256]byte // enough for most jobs, and then the text needs no memory of its own
+	text, err := nodejson.Append(room[:0], ext)
+	if err != nil {
 		return "", err
 	}
-	if !valid(text.Bytes()) {
+	if !valid(text) {
 		return "", fmt.Errorf("its fields are nested deeper than %d levels", maxDepth)
 	}
-	return string(bytes.TrimSuffix(text.Bytes(), []byte("\n"))), nil
+	return string(text), nil
 }
 
 func wholeMillis(d *time.Duration) *int64 {

@@ -113,37 +113,43 @@ func storableTime(t time.Time) bool {
 // notUTF8 returns the name of a text that is not UTF-8, or nothing if there is none. JSON
 // has no form for such a text: it would be stored with other characters in it.
 func (j *Job) notUTF8() string {
-	failure := j.Error
-	if failure == nil {
-		failure = &JobError{}
+	var failure JobError
+	if j.Error != nil {
+		failure = *j.Error
 	}
-	for _, text := range []struct {
-		name  string
-		value *string
-	}{
-		{"ID", &j.ID},
-		{"Queue", &j.Queue},
-		{"Name", &j.Name},
-		{"Status", (*string)(&j.Status)},
-		{"Backoff", (*string)(&j.Backoff)},
-		{"Cron", j.Cron},
-		{"TenantID", j.TenantID},
-		{"IdempotencyKey", j.IdempotencyKey},
-		{"WorkflowID", j.WorkflowID},
-		{"StepID", j.StepID},
-		{"ParentJobID", j.ParentJobID},
-		{"TraceID", j.TraceID},
-		{"SpanID", j.SpanID},
-		{"Error.Message", &failure.Message},
-		{"Error.Code", failure.Code},
-		{"Error.Category", failure.Category},
-		{"Error.Stack", failure.Stack},
+	// Texts and not pointers to them, so that the list needs no memory of its own.
+	for _, text := range [...]struct{ name, value string }{
+		{"ID", j.ID},
+		{"Queue", j.Queue},
+		{"Name", j.Name},
+		{"Status", string(j.Status)},
+		{"Backoff", string(j.Backoff)},
+		{"Cron", textOf(j.Cron)},
+		{"TenantID", textOf(j.TenantID)},
+		{"IdempotencyKey", textOf(j.IdempotencyKey)},
+		{"WorkflowID", textOf(j.WorkflowID)},
+		{"StepID", textOf(j.StepID)},
+		{"ParentJobID", textOf(j.ParentJobID)},
+		{"TraceID", textOf(j.TraceID)},
+		{"SpanID", textOf(j.SpanID)},
+		{"Error.Message", failure.Message},
+		{"Error.Code", textOf(failure.Code)},
+		{"Error.Category", textOf(failure.Category)},
+		{"Error.Stack", textOf(failure.Stack)},
 	} {
-		if text.value != nil && !utf8.ValidString(*text.value) {
+		if !utf8.ValidString(text.value) {
 			return text.name
 		}
 	}
 	return ""
+}
+
+// textOf returns the text that p points to, or none.
+func textOf(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 // isPriority reports whether f is a whole number that fits in 32 bits. NaN is none.

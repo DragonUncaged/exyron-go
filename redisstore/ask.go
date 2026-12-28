@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/redis/rueidis"
@@ -57,17 +58,35 @@ func (s *Store) command(script script, keys, args []string) rueidis.Completed {
 	return s.client.B().Evalsha().Sha1(script.sha).Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build()
 }
 
-// run returns a function that runs a script, for ask and askAgain. It sends the text if Redis does
-// not have the script, for example after a restart. Redis did nothing then, so this is no second try.
-func (s *Store) run(ctx context.Context, script script, keys, args []string) func() rueidis.RedisResult {
-	return func() rueidis.RedisResult {
-		reply := s.client.Do(ctx, s.command(script, keys, args))
-		if refusal, ok := rueidis.IsRedisErr(reply.Error()); ok && refusal.IsNoScript() {
-			reply = s.client.Do(ctx, s.client.B().Eval().Script(script.text).
-				Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build())
-		}
-		return reply
+// eval runs a script. It sends the text if Redis does not have the script, for example after a
+// restart. Redis did nothing then, so this is no second try.
+func (s *Store) eval(ctx context.Context, script script, keys, args []string) rueidis.RedisResult {
+	reply := s.client.Do(ctx, s.command(script, keys, args))
+	if refusal, ok := rueidis.IsRedisErr(reply.Error()); ok && refusal.IsNoScript() {
+		reply = s.client.Do(ctx, s.client.B().Eval().Script(script.text).
+			Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build())
 	}
+	return reply
+}
+
+// run runs a script once and returns the reply as ask does.
+//
+// A worker does this for every job. So the call that through would make directly is made here, where
+// it needs no function, and so no memory of its own. keys and args are copied for the other way, so
+// that those of the caller need none either.
+func (s *Store) run(ctx context.Context, script script, keys, args []string) rueidis.RedisResult {
+	if ctx.Err() == nil {
+		if since, ok := s.gate.enter(); ok {
+			reply := s.eval(ctx, script, keys, args)
+			err := reply.NonRedisError()
+			s.gate.leave(since, err)
+			if !errors.Is(err, errNotNow) {
+				return s.shown(ctx, reply)
+			}
+		}
+	}
+	ownKeys, ownArgs := slices.Clone(keys), slices.Clone(args)
+	return s.ask(ctx, func() rueidis.RedisResult { return s.eval(ctx, script, ownKeys, ownArgs) })
 }
 
 // ask makes one call of the driver and returns the reply. If there is none, the error in it is
@@ -80,6 +99,12 @@ func (s *Store) ask(ctx context.Context, call func() rueidis.RedisResult) rueidi
 	}); err != nil {
 		return rueidis.NewErrorResult(err)
 	}
+	return s.shown(ctx, reply)
+}
+
+// shown returns a reply of the driver with the error that the user of a store may see, if it has
+// one that is not from Redis.
+func (s *Store) shown(ctx context.Context, reply rueidis.RedisResult) rueidis.RedisResult {
 	if err := reply.NonRedisError(); err != nil {
 		return rueidis.NewErrorResult(s.visible(ctx, err))
 	}

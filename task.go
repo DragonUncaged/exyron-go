@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/DragonUncaged/exyron-go/internal/fault"
+	"github.com/DragonUncaged/exyron-go/internal/nodejson"
 )
 
 // Task binds the name of a job to the types of its input and its result, and to the options that
@@ -208,13 +209,7 @@ func ContextWithJob(ctx context.Context, job *Job) context.Context {
 // encodeJSON writes *value without the HTML escapes of json.Marshal, as Node does. It takes a
 // pointer so that MarshalJSON methods on pointers are found.
 func encodeJSON[T any](value *T) (json.RawMessage, error) {
-	var text bytes.Buffer
-	encoder := json.NewEncoder(&text)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(text.Bytes(), []byte("\n")), nil
+	return nodejson.Append(nil, value)
 }
 
 func decodeInput[In any](payload json.RawMessage, in *In, null bool) error {

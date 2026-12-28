@@ -37,7 +37,7 @@ func (s *Store) Claim(ctx context.Context, queue string, limit int) ([]exyron.Cl
 	}
 	args := []string{strconv.Itoa(limit), timeText(), queue}
 	// A second try would claim other jobs, and those of the first one would be unknown to all.
-	reply, err := s.ask(ctx, s.run(ctx, s.scripts.claimJobs, s.names.of(queue).claimJobs, args)).AsStrSlice()
+	reply, err := s.run(ctx, s.scripts.claimJobs, s.names.of(queue).claimJobs, args).AsStrSlice()
 	if err != nil {
 		return nil, fmt.Errorf("redisstore: claim: %w", err)
 	}
@@ -111,7 +111,7 @@ func (s *Store) CompleteAndClaim(ctx context.Context, claim exyron.Claim, result
 	q := s.names.of(queue)
 	keys := []string{s.names.job(id), s.names.prefix, q.ready, q.active, s.names.jobPrefix, q.priority, s.names.paused}
 	args := []string{claim.Token, timeText(), id, string(result), queue}
-	reply := s.ask(ctx, s.run(ctx, s.scripts.ackAndClaim, keys, args))
+	reply := s.run(ctx, s.scripts.ackAndClaim, keys, args)
 	answer, next, err := readAckAndClaim(reply)
 	if err != nil {
 		answer, err = s.completeAfter(ctx, reply, err, keys[:2], args[:4])
@@ -163,7 +163,7 @@ func (s *Store) completeAfter(ctx context.Context, failed rueidis.RedisResult, c
 	if _, refused := rueidis.IsRedisErr(failed.Error()); !refused && !unanswered {
 		return 0, cause
 	}
-	answer, err := s.ask(ctx, s.run(ctx, s.scripts.ackJob, keys, args)).ToInt64()
+	answer, err := s.run(ctx, s.scripts.ackJob, keys, args).ToInt64()
 	if err != nil || answer != appliedBefore {
 		return answer, err
 	}
@@ -229,11 +229,11 @@ func (s *Store) nack(ctx context.Context, id, token, mode string, reason *exyron
 // answer, it tries once more with the same arguments. Only then can
 // appliedBefore be about this call. Otherwise it is about an earlier one.
 func (s *Store) endClaim(ctx context.Context, script script, id string, args []string) (bool, error) {
-	call := s.run(ctx, script, []string{s.names.job(id), s.names.prefix}, args)
-	reply := s.ask(ctx, call)
+	keys := []string{s.names.job(id), s.names.prefix}
+	reply := s.run(ctx, script, keys, args)
 	resent := hasNoAnswer(reply)
 	if resent {
-		reply = s.ask(ctx, call)
+		reply = s.run(ctx, script, keys, args)
 	}
 	answer, err := reply.ToInt64()
 	return answer == applied || (resent && answer == appliedBefore), err
@@ -258,7 +258,7 @@ func (s *Store) release(ctx context.Context, claims []exyron.Claim, countAttempt
 		q := s.names.of(queue)
 		keys := []string{q.active, q.priority, s.names.jobPrefix, q.seq}
 		// A second try would leave out the jobs that the first one has put back.
-		ids, err := s.ask(ctx, s.run(ctx, s.scripts.returnHeldJobs, keys, append([]string{count}, held...))).AsStrSlice()
+		ids, err := s.run(ctx, s.scripts.returnHeldJobs, keys, append([]string{count}, held...)).AsStrSlice()
 		if err != nil {
 			return released, fmt.Errorf("redisstore: release: %w", err)
 		}
@@ -275,7 +275,9 @@ func (s *Store) Confirm(ctx context.Context, claims []exyron.Claim) ([]string, e
 	var lost []string
 	for queue, held := range byQueue(claims) {
 		keys := []string{s.names.of(queue).active, s.names.jobPrefix}
-		ids, err := s.askAgain(ctx, s.run(ctx, s.scripts.confirmJobs, keys, held)).AsStrSlice()
+		ids, err := s.askAgain(ctx, func() rueidis.RedisResult {
+			return s.eval(ctx, s.scripts.confirmJobs, keys, held)
+		}).AsStrSlice()
 		if err != nil {
 			return lost, fmt.Errorf("redisstore: confirm: %w", err)
 		}
@@ -305,7 +307,7 @@ func (s *Store) Recover(ctx context.Context, queue string, unconfirmedFor time.D
 	keys := []string{q.active, s.names.jobPrefix, q.priority, q.processing, q.seq}
 	args := []string{strconv.FormatInt(millis.Whole(unconfirmedFor), 10)}
 	// A second try would leave out the jobs that the first one has put back.
-	recovered, err := s.ask(ctx, s.run(ctx, s.scripts.recoverJobs, keys, args)).AsStrSlice()
+	recovered, err := s.run(ctx, s.scripts.recoverJobs, keys, args).AsStrSlice()
 	if err != nil {
 		return nil, fmt.Errorf("redisstore: recover: %w", err)
 	}
@@ -321,7 +323,7 @@ func (s *Store) Promote(ctx context.Context, limit int) (int, time.Time, error) 
 	if limit > 0 { // The script takes a negative limit for none.
 		keys := []string{s.names.scheduled, s.names.jobPrefix, s.names.prefix}
 		// A second try would not count the jobs that the first one has moved.
-		ids, err := s.ask(ctx, s.run(ctx, s.scripts.promoteJobs, keys, []string{strconv.Itoa(limit)})).ToArray()
+		ids, err := s.run(ctx, s.scripts.promoteJobs, keys, []string{strconv.Itoa(limit)}).ToArray()
 		if err != nil {
 			return 0, time.Time{}, fmt.Errorf("redisstore: promote: %w", err)
 		}

@@ -185,7 +185,7 @@ func (s *Store) lookOnce(ctx context.Context, queues []string) (more bool) {
 	keys := []string{s.names.scheduled, s.names.jobPrefix, s.names.prefix, s.names.paused}
 	const asked = "" // The script can also tell whether a queue is paused.
 	args := append([]string{strconv.Itoa(lookLimit), asked}, queues...)
-	reply, err := s.ask(ctx, s.run(ctx, s.scripts.lookForJobs, keys, args)).ToArray()
+	reply, err := s.run(ctx, s.scripts.lookForJobs, keys, args).ToArray()
 	if err != nil || len(reply) < 2 {
 		return false
 	}
@@ -282,13 +282,12 @@ func (s *Store) unblock(ctx context.Context) {
 func (s *Store) activate(ctx context.Context, queue, id string) ([]exyron.Claim, error) {
 	token := id + ":" + rand.Text()
 	q := s.names.of(queue)
-	call := s.run(ctx, s.scripts.activateJob, []string{
-		q.active, s.names.jobPrefix, s.names.paused, q.processing, q.priority, q.seq,
-	}, []string{token, timeText(), id, queue})
-	reply := s.ask(ctx, call)
+	keys := []string{q.active, s.names.jobPrefix, s.names.paused, q.processing, q.priority, q.seq}
+	args := []string{token, timeText(), id, queue}
+	reply := s.run(ctx, s.scripts.activateJob, keys, args)
 	resent := hasNoAnswer(reply)
 	if resent {
-		reply = s.ask(ctx, call)
+		reply = s.run(ctx, s.scripts.activateJob, keys, args)
 	}
 	list, err := reply.AsStrSlice()
 	if rueidis.IsRedisNil(err) {
