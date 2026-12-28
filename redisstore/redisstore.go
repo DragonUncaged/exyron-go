@@ -19,11 +19,14 @@ import (
 var (
 	_ exyron.Storage = (*Store)(nil)
 	_ exyron.Pauser  = (*Store)(nil)
+	_ exyron.Waiter  = (*Store)(nil)
 )
 
-// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser]. Make one with [Open].
+// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser] and an [exyron.Waiter]. Make
+// one with [Open].
 //
-// It uses one connection for all calls, and makes a new one when that is lost. When a connection
+// It uses one connection for all calls, and a second one on which ClaimWait waits, made for the first
+// job that is waited for. It makes a new one when a connection is lost. When a connection
 // is lost during a call, nobody can tell whether Redis ran it. Enqueue, Complete, Fail, Confirm,
 // Job and Paused then try once more, and find out whether the first try worked. The other
 // methods return the error, because the answer to a second try could be wrong.
@@ -35,12 +38,18 @@ type Store struct {
 	client   rueidis.Client
 	password string // must not show up in an error
 	scripts  scripts
-	prefix   string     // of all keys
-	end      func()     // ends the connections, and the goroutine that reads the format marker
-	listed   sync.Map   // names of queues that a call of scheduleJob has registered
-	mu       sync.Mutex // guards what follows, and the start of a goroutine in running
-	closed   bool
-	mismatch error // set once the store holds another major version of the format
+	prefix   string          // of all keys
+	life     context.Context // of the connections, and of the goroutines that go on between calls
+	end      func()          // ends life
+	listed   sync.Map        // names of queues that a call of scheduleJob has registered
+	line     *line           // for ClaimWait
+	mu       sync.Mutex      // guards what follows, and the start of a goroutine in running
+	closed   bool            // no more calls
+	gone     bool            // no more goroutines either
+	mismatch error           // set once the store holds another major version of the format
+	waits    map[*wait]struct{}
+	looking  bool           // There is a goroutine that looks for jobs for the waits.
+	waiting  sync.WaitGroup // for the waits to end, and to hand back what they got
 	running  sync.WaitGroup
 }
 
@@ -94,7 +103,10 @@ func Open(ctx context.Context, url string, options ...Option) (*Store, error) {
 		end()
 		return nil, fmt.Errorf("redisstore: %w", err)
 	}
-	s := &Store{client: client, password: driver.Password, scripts: scripts, prefix: config.prefix + ":", end: end}
+	s := &Store{
+		client: client, password: driver.Password, scripts: scripts, prefix: config.prefix + ":",
+		life: life, end: end, line: newLine(driver), waits: map[*wait]struct{}{},
+	}
 	if err == nil {
 		err = s.start(ctx)
 	} else {
@@ -126,7 +138,8 @@ func (s *Store) start(ctx context.Context) error {
 	return s.checkFormat(ctx)
 }
 
-// Close implements [exyron.Storage]. No goroutine is left soon after it returns.
+// Close implements [exyron.Storage]. No goroutine is left soon after it returns. If ClaimWait is
+// getting a job just then, Close hands it back, and takes up to two seconds if Redis does not answer.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	closed := s.closed
@@ -135,17 +148,32 @@ func (s *Store) Close() error {
 	if closed {
 		return nil
 	}
+	s.endWaits(func(string) bool { return true })
+	left := make(chan struct{})
+	go func() {
+		s.waiting.Wait()
+		close(left)
+	}()
+	select {
+	case <-left:
+	case <-time.After(grace):
+	}
+	s.mu.Lock()
+	s.gone = true
+	s.mu.Unlock()
 	s.end() // first, or the driver would wait for calls that are under way
 	s.client.Close()
 	s.running.Wait()
+	s.line.close()
 	return nil
 }
 
-// spawn runs f in a goroutine that Close waits for. It returns false if the store is closed.
+// spawn runs f in a goroutine that Close waits for. It returns false once Close no longer waits for
+// calls that are under way.
 func (s *Store) spawn(f func()) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.gone {
 		return false
 	}
 	s.running.Go(f)

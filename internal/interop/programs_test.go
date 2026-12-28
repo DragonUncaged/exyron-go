@@ -61,6 +61,7 @@ type newJob struct {
 	Delay    int             `json:"delay,omitempty"`
 	Attempts int             `json:"attempts,omitempty"`
 	Backoff  int             `json:"backoff,omitempty"`
+	Timeout  int             `json:"timeout,omitempty"`
 }
 
 type behaviour struct {

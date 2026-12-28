@@ -124,7 +124,7 @@ func (a area) loadAll() {
 	}
 	for _, script := range []script{
 		all.enqueueJobs, all.scheduleJob, all.promoteJobs, all.claimJobs, all.ackJob,
-		all.nackJob, all.returnHeldJobs, all.confirmJobs, all.recoverJobs,
+		all.nackJob, all.returnHeldJobs, all.confirmJobs, all.recoverJobs, all.lookForJobs, all.activateJob,
 	} {
 		a.do("SCRIPT", "LOAD", script.text)
 	}
