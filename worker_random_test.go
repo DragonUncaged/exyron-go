@@ -400,6 +400,22 @@ func (s *troubled) Complete(ctx context.Context, claim exyron.Claim, result json
 		func() { s.round.jobs[claim.Job.ID].ends++ })
 }
 
+func (s *troubled) CompleteAndClaim(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (next *exyron.Claim, err error) {
+	err = s.do(ctx, true, func() (err error) {
+		next, err = s.Store.CompleteAndClaim(ctx, claim, result, queue)
+		return err
+	}, func() {
+		s.round.jobs[claim.Job.ID].ends++
+		if next != nil {
+			s.round.jobs[next.Job.ID].started = false
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
 func (s *troubled) Fail(ctx context.Context, claim exyron.Claim, failure exyron.Failure) error {
 	return s.do(ctx, true, func() error { return s.Store.Fail(ctx, claim, failure) }, func() {
 		if failure.Status == exyron.StatusDead {

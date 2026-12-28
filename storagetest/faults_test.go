@@ -85,13 +85,14 @@ type broken struct {
 	paused    func(context.Context, string) (bool, error)
 	claimWait func(context.Context, string, int) ([]exyron.Claim, error)
 	jobWait   func(context.Context, string) (*exyron.Job, error)
+	chain     func(context.Context, exyron.Claim, json.RawMessage, string) (*exyron.Claim, error)
 }
 
 func newBroken() *broken {
 	s := memstore.New()
 	return &broken{
 		s, s.Enqueue, s.Claim, s.Complete, s.Fail, s.Release, s.Confirm, s.Recover, s.Promote,
-		s.Job, s.Close, s.Pause, s.Resume, s.Paused, s.ClaimWait, s.JobWait,
+		s.Job, s.Close, s.Pause, s.Resume, s.Paused, s.ClaimWait, s.JobWait, s.CompleteAndClaim,
 	}
 }
 
@@ -140,6 +141,10 @@ func (b *broken) ClaimWait(ctx context.Context, queue string, limit int) ([]exyr
 
 func (b *broken) JobWait(ctx context.Context, id string) (*exyron.Job, error) {
 	return b.jobWait(ctx, id)
+}
+
+func (b *broken) CompleteAndClaim(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+	return b.chain(ctx, claim, result, queue)
 }
 
 // faults returns, for the name of a promise, stores that break it, by what they do wrong.
@@ -823,6 +828,129 @@ func faults() map[string]map[string]func(*broken) {
 				}
 			},
 		},
+		"CompleteAndClaim/does both": {
+			"claims nothing": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, _ string) (*exyron.Claim, error) {
+					return nil, b.Store.Complete(ctx, claim, result)
+				}
+			},
+			"loses the result": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, _ json.RawMessage, queue string) (*exyron.Claim, error) {
+					return b.Store.CompleteAndClaim(ctx, claim, nil, queue)
+				}
+			},
+			"does not complete": func(b *broken) {
+				b.chain = func(ctx context.Context, _ exyron.Claim, _ json.RawMessage, queue string) (*exyron.Claim, error) {
+					return claimNext(ctx, b, queue, 1)
+				}
+			},
+			"claims more jobs than it returns": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					if err := b.Store.Complete(ctx, claim, result); err != nil {
+						return nil, err
+					}
+					return claimNext(ctx, b, queue, 5)
+				}
+			},
+			"returns no good token": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					next, err := b.Store.CompleteAndClaim(ctx, claim, result, queue)
+					if next != nil {
+						next.Token = ""
+					}
+					return next, err
+				}
+			},
+		},
+		"CompleteAndClaim/no next job": {
+			"returns an error": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					next, err := b.Store.CompleteAndClaim(ctx, claim, result, queue)
+					if next == nil && err == nil {
+						err = errors.New("there is no job")
+					}
+					return next, err
+				}
+			},
+		},
+		"CompleteAndClaim/another queue": {
+			"claims from the queue of the job": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, _ string) (*exyron.Claim, error) {
+					return b.Store.CompleteAndClaim(ctx, claim, result, claim.Job.Queue)
+				}
+			},
+		},
+		"CompleteAndClaim/refused": {
+			"claims all the same":   claimFirst,
+			"says nothing about it": chainInsteadOf(exyron.ErrClaimLost, nil),
+		},
+		"CompleteAndClaim/invalid result": {
+			"claims all the same": claimFirst,
+			"completes without the result": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					if err := exyron.CheckResult(result); err != nil {
+						_ = b.Store.Complete(ctx, claim, nil)
+						return nil, err
+					}
+					return b.Store.CompleteAndClaim(ctx, claim, result, queue)
+				}
+			},
+		},
+		"CompleteAndClaim/invalid queue": {
+			"completes before it looks": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					if err := b.Store.Complete(ctx, claim, result); err != nil {
+						return nil, err
+					}
+					return claimNext(ctx, b, queue, 1)
+				}
+			},
+			"finds no jobs in it": chainInsteadOf(exyron.ErrInvalidQueue, nil),
+		},
+		"CompleteAndClaim/pause": {
+			"does not see the pause": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					if changed, _ := b.Store.Resume(ctx, queue); changed {
+						defer func() { _, _ = b.Store.Pause(ctx, queue) }()
+					}
+					return b.Store.CompleteAndClaim(ctx, claim, result, queue)
+				}
+			},
+			"refuses to complete": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					if paused, _ := b.Store.Paused(ctx, queue); paused {
+						return nil, errors.New("the queue is paused")
+					}
+					return b.Store.CompleteAndClaim(ctx, claim, result, queue)
+				}
+			},
+		},
+		"CompleteAndClaim/cut short": {
+			"drops the next job": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					base := context.WithoutCancel(ctx)
+					next, err := b.Store.CompleteAndClaim(base, claim, result, queue)
+					if err != nil {
+						return nil, err
+					}
+					<-ctx.Done()
+					if next != nil {
+						_ = b.Store.Complete(base, *next, nil)
+					}
+					return nil, ctx.Err()
+				}
+			},
+			"returns the next job with an error": func(b *broken) {
+				b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+					next, err := b.Store.CompleteAndClaim(context.WithoutCancel(ctx), claim, result, queue)
+					if err == nil {
+						<-ctx.Done()
+						err = ctx.Err()
+					}
+					return next, err
+				}
+			},
+		},
 		"JobWait/not found": {
 			"waits for the job to come": func(b *broken) {
 				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
@@ -915,6 +1043,42 @@ func faults() map[string]map[string]func(*broken) {
 				}
 			},
 		},
+	}
+}
+
+// claimNext claims up to limit jobs and returns the first one.
+func claimNext(ctx context.Context, b *broken, queue string, limit int) (*exyron.Claim, error) {
+	claims, err := b.Store.Claim(ctx, queue, limit)
+	if err != nil || len(claims) == 0 {
+		return nil, err
+	}
+	return &claims[0], nil
+}
+
+// claimFirst claims the next job without a look at whether the completion works.
+func claimFirst(b *broken) {
+	b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+		next, err := claimNext(ctx, b, queue, 1)
+		if err != nil {
+			return nil, err
+		}
+		if err := b.Store.Complete(ctx, claim, result); err != nil {
+			return nil, err
+		}
+		return next, nil
+	}
+}
+
+// chainInsteadOf replaces one error of CompleteAndClaim.
+func chainInsteadOf(err, other error) func(*broken) {
+	return func(b *broken) {
+		b.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+			next, got := b.Store.CompleteAndClaim(ctx, claim, result, queue)
+			if errors.Is(got, err) {
+				got = other
+			}
+			return next, got
+		}
 	}
 }
 
@@ -1213,6 +1377,8 @@ func TestOptionalParts(t *testing.T) {
 			switch {
 			case strings.HasPrefix(p.name, "ClaimWait/"):
 				want = "exyron.Waiter"
+			case strings.HasPrefix(p.name, "CompleteAndClaim/"):
+				want = "exyron.CompleteClaimer"
 			case strings.HasPrefix(p.name, "JobWait/"):
 				want = "exyron.JobWaiter"
 			case strings.HasPrefix(p.name, "Pause/"):
@@ -1259,6 +1425,13 @@ func newSpoiled() *spoiled {
 			}
 		}
 	}
+	s.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+		next, err := s.Store.CompleteAndClaim(ctx, claim, result, queue)
+		if next == nil || len(readable(ctx, []exyron.Claim{*next})) == 0 {
+			return nil, err
+		}
+		return next, err
+	}
 	return s
 }
 
@@ -1289,6 +1462,15 @@ func TestUnreadableJobs(t *testing.T) {
 					}
 				}
 				return claims, err
+			}
+		},
+		"CompleteAndClaim/unreadable job": func(s *spoiled) {
+			chain := s.chain
+			s.chain = func(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+				if len(s.ids) > 0 {
+					return nil, errUnreadable
+				}
+				return chain(ctx, claim, result, queue)
 			}
 		},
 	}

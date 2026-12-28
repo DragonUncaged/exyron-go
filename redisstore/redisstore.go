@@ -17,21 +17,23 @@ import (
 )
 
 var (
-	_ exyron.Storage   = (*Store)(nil)
-	_ exyron.Pauser    = (*Store)(nil)
-	_ exyron.Waiter    = (*Store)(nil)
-	_ exyron.JobWaiter = (*Store)(nil)
+	_ exyron.Storage         = (*Store)(nil)
+	_ exyron.Pauser          = (*Store)(nil)
+	_ exyron.Waiter          = (*Store)(nil)
+	_ exyron.JobWaiter       = (*Store)(nil)
+	_ exyron.CompleteClaimer = (*Store)(nil)
 )
 
-// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser], an [exyron.Waiter] and an
-// [exyron.JobWaiter]. Make one with [Open].
+// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser], an [exyron.Waiter], an
+// [exyron.CompleteClaimer] and an [exyron.JobWaiter]. Make one with [Open].
 //
 // It uses one connection for all calls, and a second one on which ClaimWait waits, made for the first
 // job that is waited for. While JobWait is used, and for a second or two after that, a third one tells
 // it which jobs have ended. The store makes a new one when a connection is lost. When a connection
 // is lost during a call, nobody can tell whether Redis ran it. Enqueue, Complete, Fail, Confirm,
-// Job and Paused then try once more, and find out whether the first try worked. The other
-// methods return the error, because the answer to a second try could be wrong.
+// Job and Paused then try once more, and find out whether the first try worked. So does
+// CompleteAndClaim, but only to complete the job: it returns no next one then. The other methods
+// return the error, because the answer to a second try could be wrong.
 //
 // Jobs leave a queue in the order in which they arrived, whatever their CreatedAt. When Enqueue
 // is given an id that is taken, it still adds the other jobs of the call, unless the id comes
@@ -40,10 +42,11 @@ type Store struct {
 	client   rueidis.Client
 	password string // must not show up in an error
 	scripts  scripts
-	prefix   string          // of all keys
+	names    *names          // of the keys
 	life     context.Context // of the connections, and of the goroutines that go on between calls
 	end      func()          // ends life
 	listed   sync.Map        // names of queues that a call of scheduleJob has registered
+	gate     *gate           // for the calls of client
 	line     *line           // for ClaimWait
 	ends     ends            // for JobWait
 	mu       sync.Mutex      // guards what follows, and the start of a goroutine in running
@@ -102,14 +105,16 @@ func Open(ctx context.Context, url string, options ...Option) (*Store, error) {
 	// Until the store is open, it ends together with ctx.
 	detach := context.AfterFunc(ctx, end)
 	driver.DialCtxFn = endWith(life, driver.DialCtxFn)
-	client, err := rueidis.NewClient(driver) // It connects at once.
+	gate, gated := newGate(), driver
+	gated.DialCtxFn = gate.dial(driver.DialCtxFn)
+	client, err := rueidis.NewClient(gated) // It connects at once.
 	if client == nil {
 		end()
 		return nil, fmt.Errorf("redisstore: %w", err)
 	}
 	s := &Store{
-		client: client, password: driver.Password, scripts: scripts, prefix: config.prefix + ":",
-		life: life, end: end, line: newLine(driver), waits: map[*wait]struct{}{},
+		client: client, password: driver.Password, scripts: scripts, names: newNames(config.prefix + ":"),
+		life: life, end: end, gate: gate, line: newLine(driver), waits: map[*wait]struct{}{},
 		ends: ends{driver: driver, every: config.endsEvery, jobs: map[string]*awaited{}},
 	}
 	if err == nil {
@@ -166,8 +171,10 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	s.gone = true
 	s.mu.Unlock()
+	s.gate.close()
 	s.end() // first, or the driver would wait for calls that are under way
 	s.client.Close()
+	s.gate.wait()
 	s.running.Wait()
 	s.line.close()
 	return nil
@@ -205,25 +212,18 @@ func (s *Store) open(ctx context.Context) error {
 // usable is like open, for the calls that also need the right version of the format. Those that
 // end a claim or confirm it do not.
 func (s *Store) usable(ctx context.Context) error {
-	if err := s.open(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.mismatch
+	return s.refusal()
 }
 
-// The names of the keys, see "Redis keys" in spec/FORMAT.md.
-
-func (s *Store) jobPrefix() string              { return s.prefix + "job:" }
-func (s *Store) jobKey(id string) string        { return s.jobPrefix() + id }
-func (s *Store) ready(queue string) string      { return s.prefix + queue + ":ready" }
-func (s *Store) priority(queue string) string   { return s.prefix + queue + ":priority" }
-func (s *Store) seq(queue string) string        { return s.prefix + queue + ":seq" }
-func (s *Store) active(queue string) string     { return s.prefix + queue + ":active" }
-func (s *Store) processing(queue string) string { return s.prefix + queue + ":processing" }
-func (s *Store) scheduled() string              { return s.prefix + "scheduled" }
-func (s *Store) scheduledSeq() string           { return s.prefix + "scheduled-seq" }
-func (s *Store) queues() string                 { return s.prefix + "queues" }
-func (s *Store) paused() string                 { return s.prefix + "paused" }
-func (s *Store) formatMarker() string           { return s.prefix + "format" }
+// refusal returns why no call that needs the right version can be made, whatever its context.
+func (s *Store) refusal() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return exyron.ErrStoreClosed
+	}
+	return s.mismatch
+}

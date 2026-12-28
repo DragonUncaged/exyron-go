@@ -54,6 +54,12 @@ func (c *check) calls(job *exyron.Job, claim exyron.Claim) []call {
 			return err
 		}})
 	}
+	if chainer, ok := c.store.(exyron.CompleteClaimer); ok {
+		list = append(list, call{"CompleteAndClaim", func(ctx context.Context) error {
+			_, err := chainer.CompleteAndClaim(ctx, claim, nil, c.queue)
+			return err
+		}})
+	}
 	if waiter, ok := c.store.(exyron.JobWaiter); ok {
 		list = append(list, call{"JobWait", func(ctx context.Context) error {
 			_, err := waiter.JobWait(ctx, claim.Job.ID)

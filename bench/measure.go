@@ -88,9 +88,14 @@ type Allocations struct {
 	Add      float64 `json:"add"`
 	Claim    float64 `json:"claim"`
 	Complete float64 `json:"complete"`
+
+	// In one call, as a worker does it that has the next job to do.
+	CompleteAndClaim float64 `json:"completeAndClaim"`
 }
 
 func (a Allocations) total() float64 { return a.Add + a.Claim + a.Complete }
+
+func (a Allocations) chained() float64 { return a.Add + a.CompleteAndClaim }
 
 // String returns a line for the log.
 func (r Run) String() string {
@@ -108,7 +113,8 @@ func (r Run) String() string {
 		fmt.Fprintf(&text, "  median %.3f ms, 99th %.3f ms, %.0f added/s", r.Median, r.P99, r.AddedPerSecond)
 	}
 	if r.Allocations != nil {
-		fmt.Fprintf(&text, "  add %.1f, claim %.1f, complete %.1f", r.Allocations.Add, r.Allocations.Claim, r.Allocations.Complete)
+		fmt.Fprintf(&text, "  add %.1f, claim %.1f, complete %.1f, complete and claim %.1f",
+			r.Allocations.Add, r.Allocations.Claim, r.Allocations.Complete, r.Allocations.CompleteAndClaim)
 	}
 	return text.String()
 }
@@ -271,7 +277,8 @@ func (b *bench) start(ctx context.Context, m measure, v version) (run Run, err e
 }
 
 // allocations counts how often redisstore allocates memory for a job that is added, claimed and
-// completed alone. The jobs are made before, since that is not the work of the store.
+// completed alone, and for one that is completed together with the claim of the next one. The jobs
+// are made before, since that is not the work of the store.
 func (b *bench) allocations(ctx context.Context, m measure, _ version) (run Run, err error) {
 	a, err := b.newArea(ctx)
 	if err != nil {
@@ -303,7 +310,11 @@ func (b *bench) allocations(ctx context.Context, m measure, _ version) (run Run,
 			return counts, nil, fmt.Errorf("%d of %d jobs were claimed", len(claims), n)
 		}
 		counts.Complete, err = allocationsOf(n, func(i int) error { return a.store.Complete(ctx, claims[i], nil) })
-		return counts, ids, err
+		if err != nil {
+			return counts, nil, err
+		}
+		chained, err := a.chain(ctx, n, &counts)
+		return counts, append(ids, chained...), err
 	}
 	_, warm, err := count(m.warmUp)
 	if err != nil {
@@ -316,6 +327,35 @@ func (b *bench) allocations(ctx context.Context, m measure, _ version) (run Run,
 	run.Allocations = &counts
 	ids = slices.Concat(warm, ids)
 	return run, a.check(ctx, ids, "", int64(len(ids)))
+}
+
+// chain counts the allocations of the calls that complete a job and claim the next one. It returns the
+// ids of the jobs, one more than n.
+func (a *area) chain(ctx context.Context, n int, counts *Allocations) ([]string, error) {
+	ids, err := a.fill(ctx, n+1)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := a.store.Claim(ctx, work.Name, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(claims) != 1 {
+		return nil, fmt.Errorf("%d jobs were claimed and not 1", len(claims))
+	}
+	claim := &claims[0]
+	counts.CompleteAndClaim, err = allocationsOf(n, func(i int) error {
+		next, err := a.store.CompleteAndClaim(ctx, *claim, nil, work.Name)
+		if err == nil && next == nil {
+			err = fmt.Errorf("no job came with the completion of number %d", i+1)
+		}
+		claim = next
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, a.store.Complete(ctx, *claim, nil)
 }
 
 // allocationsOf returns how many allocations the program makes for each call of f.

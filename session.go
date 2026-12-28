@@ -36,8 +36,9 @@ const (
 // session is one run of a worker, with everything that lasts only as long as that.
 type session struct {
 	store    Storage
-	pauser   Pauser // nil if the store has none
-	waiter   Waiter // nil if the store has none
+	pauser   Pauser          // nil if the store has none
+	waiter   Waiter          // nil if the store has none
+	chainer  CompleteClaimer // nil if the store has none
 	handlers map[string]Handler
 	onEvent  func(Event)
 	queues   []*workQueue
@@ -72,6 +73,7 @@ func newSession(ctx context.Context, w *Worker) *session {
 	}
 	s.pauser, _ = w.store.(Pauser)
 	s.waiter, _ = w.store.(Waiter)
+	s.chainer, _ = w.store.(CompleteClaimer)
 	s.asking, s.endAsking = context.WithCancel(s.values)
 	s.claims, s.endClaims = context.WithCancel(s.values)
 	s.calls, s.endCalls = context.WithCancel(s.values)
@@ -141,6 +143,16 @@ func (s *session) stopping() bool { return s.asking.Err() != nil }
 // unusable reports whether an error says that the store cannot be used any more.
 func unusable(err error) bool {
 	return errors.Is(err, ErrFormatMismatch) || errors.Is(err, ErrStoreClosed)
+}
+
+// isBroken reports whether breakOff has ended the session.
+func (s *session) isBroken() bool {
+	select {
+	case <-s.broken:
+		return true
+	default:
+		return false
+	}
 }
 
 // breakOff ends the session if the store cannot be used any more, and reports whether it did.

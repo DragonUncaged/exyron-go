@@ -518,29 +518,33 @@ func started() uint64 {
 
 // Running a job starts no goroutine, not even one that is gone soon.
 func TestGoroutinesAreFixed(t *testing.T) {
-	with(t, waits, exyron.WorkerConfig{Queues: map[string]int{"work": 10}}, func(b *bench) {
-		b.handle("work", func(context.Context, *exyron.Job) (json.RawMessage, error) {
-			time.Sleep(time.Millisecond)
-			return nil, nil
+	for name, k := range map[string]kind{"waits": waits, "chains": chains} {
+		t.Run(name, func(t *testing.T) {
+			with(t, k, exyron.WorkerConfig{Queues: map[string]int{"work": 10}}, func(b *bench) {
+				b.handle("work", func(context.Context, *exyron.Job) (json.RawMessage, error) {
+					time.Sleep(time.Millisecond)
+					return nil, nil
+				})
+				before := started()
+				b.start()
+				if n := started() - before; n < 10 {
+					b.Fatalf("only %d goroutines are counted", n)
+				}
+				before = started()
+				for range 1000 {
+					b.add(nil)
+				}
+				b.pass(time.Second)
+				if n := started() - before; n > 100 { // The Go runtime needs a few.
+					b.Errorf("%d goroutines were started for 1000 jobs", n)
+				}
+				if done, _ := eventsOf[exyron.JobCompleted](b); len(done) != 1000 {
+					b.Errorf("%d jobs were completed", len(done))
+				}
+				b.clean()
+			})
 		})
-		before := started()
-		b.start()
-		if n := started() - before; n < 10 {
-			b.Fatalf("only %d goroutines are counted", n)
-		}
-		before = started()
-		for range 1000 {
-			b.add(nil)
-		}
-		b.pass(time.Second)
-		if n := started() - before; n > 100 { // The Go runtime needs a few.
-			b.Errorf("%d goroutines were started for 1000 jobs", n)
-		}
-		if done, _ := eventsOf[exyron.JobCompleted](b); len(done) != 1000 {
-			b.Errorf("%d jobs were completed", len(done))
-		}
-		b.clean()
-	})
+	}
 }
 
 func TestPanicInOnEvent(t *testing.T) {

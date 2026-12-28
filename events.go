@@ -101,7 +101,8 @@ type QueueUnblocked struct{ Queue string }
 // StoreFailed is sent when a call of the store failed. The worker tries again after a pause
 // that grows from a tenth of a second to 5 seconds.
 type StoreFailed struct {
-	// Call names the method of [Storage], [Pauser] or [Waiter] being tried.
+	// Call names the method of [Storage], [Pauser] or [Waiter] being tried. Complete also stands for
+	// CompleteAndClaim of a [CompleteClaimer].
 	Call string
 	// Queue is empty if the call was not for one queue.
 	Queue string

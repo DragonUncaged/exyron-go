@@ -42,6 +42,7 @@ func parseURL(url string) (rueidis.ClientOption, error) {
 	// when its context ends.
 	option.AlwaysPipelining = true
 	option.DisableCache = true // Nothing here reads a key often enough.
+	option.RingScaleEachConn = ringScale
 	option.ReadBufferEachConn, option.WriteBufferEachConn = bufferSize, bufferSize
 	if option.DialCtxFn == nil { // It is set for a Unix socket.
 		option.DialCtxFn = dial

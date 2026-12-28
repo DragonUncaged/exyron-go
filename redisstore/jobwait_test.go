@@ -218,14 +218,14 @@ func TestRecordThatGoesAway(t *testing.T) {
 	call := a.await(t.Context(), store, job.ID)
 	a.heard("work", 1)
 	call.waits()
-	a.do("DEL", store.jobKey(job.ID))
+	a.do("DEL", store.names.job(job.ID))
 	call.fails(exyron.ErrJobNotFound)
 
 	// What another try cannot change is an error at once.
 	job = a.add(store)
 	call = a.await(t.Context(), store, job.ID)
-	a.do("DEL", store.jobKey(job.ID))
-	a.do("SET", store.jobKey(job.ID), "x")
+	a.do("DEL", store.names.job(job.ID))
+	a.do("SET", store.names.job(job.ID), "x")
 	call.ends()
 	if call.err == nil || call.job != nil {
 		t.Errorf("for a key that is no job JobWait returned %+v, %v", call.job, call.err)

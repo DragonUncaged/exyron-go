@@ -56,6 +56,13 @@ func allocationsIn(r Run) float64 {
 	return r.Allocations.total()
 }
 
+func chainedAllocationsIn(r Run) float64 {
+	if r.Allocations == nil {
+		return 0
+	}
+	return r.Allocations.chained()
+}
+
 func rows() []row {
 	const (
 		notBelow = "not below Node"
@@ -74,6 +81,7 @@ func rows() []row {
 		{"Milliseconds from adding to start, median", start, func(r Run) float64 { return r.Median }, "%.3f", inNode, "", nil},
 		{"Milliseconds from adding to start, 99th percentile", start, func(r Run) float64 { return r.P99 }, "%.3f", inNode, "not above Node", atMostNode},
 		{"Allocations for each job in the store", allocations, allocationsIn, "%.1f", "", "45 or fewer", fewAllocations},
+		{"The same, completed with the claim of the next job", allocations, chainedAllocationsIn, "%.1f", "", "", nil},
 	}
 }
 

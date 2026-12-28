@@ -219,12 +219,15 @@ func TestStopWithoutAStore(t *testing.T) {
 
 // Nothing here ever returns: not the handler, not the store and not OnEvent.
 func TestRunAlwaysReturns(t *testing.T) {
-	for _, stuck := range []string{"ClaimWait", "Claim", "Complete", "Release", "Confirm", "Recover", "Promote", "Paused", "OnEvent"} {
+	for _, stuck := range []string{"ClaimWait", "Claim", "Complete", "CompleteAndClaim", "Release", "Confirm", "Recover", "Promote", "Paused", "OnEvent"} {
 		t.Run(stuck, func(t *testing.T) {
 			forever := make(chan struct{})
 			k := waits
-			if stuck == "Claim" {
+			switch stuck {
+			case "Claim":
 				k = polls
+			case "CompleteAndClaim":
+				k = chains
 			}
 			with(t, k, exyron.WorkerConfig{Queues: map[string]int{"work": 2}, OnEvent: func(e exyron.Event) {
 				if _, ok := e.(exyron.JobCompleted); ok && stuck == "OnEvent" {
@@ -415,21 +418,24 @@ func TestShutdownErrorText(t *testing.T) {
 // heldUp runs a test in which one job was claimed and waits: OnEvent still holds up the
 // goroutine of the only slot.
 func heldUp(t *testing.T, test func(b *bench, id string)) {
-	with(t, waits, exyron.WorkerConfig{OnEvent: func(e exyron.Event) {
-		if _, completed := e.(exyron.JobCompleted); completed {
-			time.Sleep(90 * time.Second)
-		}
-	}}, func(b *bench) {
-		b.handle("work", ok)
-		b.start()
-		b.add(nil)
-		id := b.add(nil)[0]
-		b.is(id, exyron.StatusActive, 1)
-		b.sees("JobStarted", "JobCompleted")
-		test(b, id)
-		b.stop()
-		b.pass(10 * time.Minute) // OnEvent returns.
-	})
+	for name, k := range map[string]kind{"came with a claim": waits, "came with a completion": chains} {
+		t.Run(name, func(t *testing.T) {
+			with(t, k, exyron.WorkerConfig{OnEvent: func(e exyron.Event) {
+				if _, completed := e.(exyron.JobCompleted); completed {
+					time.Sleep(90 * time.Second)
+				}
+			}}, func(b *bench) {
+				b.handle("work", ok)
+				id := b.add(nil, nil)[1]
+				b.start()
+				b.is(id, exyron.StatusActive, 1)
+				b.sees("JobStarted", "JobCompleted")
+				test(b, id)
+				b.stop()
+				b.pass(10 * time.Minute) // OnEvent returns.
+			})
+		})
+	}
 }
 
 func TestJobThatWaitsForItsSlot(t *testing.T) {

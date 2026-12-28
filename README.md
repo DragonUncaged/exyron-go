@@ -144,7 +144,7 @@ func TestStore(t *testing.T) {
 
 ## Speed and memory
 
-On a machine with 4 cores, a worker needed 10.6 MB while it waited for jobs and at most 18.0 MB with 100 at once, where the Node version needed 80.8 and 247 MB. With a handler that does nothing it missed the target of being level with Node: 6,914 jobs a second against 15,117 with 1 at once, and 37,701 against 43,014 with 100. With a handler that hashes 1 MB it did 2.4 times as many jobs as one Node process and about as many as four; [bench](bench/README.md) has all numbers and targets, and says how they were measured.
+On a machine with 4 cores, a worker needed 10.8 MB while it waited for jobs and at most 17.0 MB with 100 at once, where the Node version needed 80.5 and 245 MB. With a handler that does nothing it missed the target of being level with Node: 8,240 jobs a second against 10,331 with 1 at once, and 30,306 against 35,442 with 100. On another machine it was level with 100 at once. With a handler that hashes 1 MB it did 2.5 times as many jobs as one Node process and a few more than four; [bench](bench/README.md) has all numbers and targets, and says how they were measured.
 
 ## Build and test
 

@@ -22,14 +22,16 @@ import (
 )
 
 var (
-	_ exyron.Storage   = (*Store)(nil)
-	_ exyron.Pauser    = (*Store)(nil)
-	_ exyron.Waiter    = (*Store)(nil)
-	_ exyron.JobWaiter = (*Store)(nil)
+	_ exyron.Storage         = (*Store)(nil)
+	_ exyron.Pauser          = (*Store)(nil)
+	_ exyron.Waiter          = (*Store)(nil)
+	_ exyron.JobWaiter       = (*Store)(nil)
+	_ exyron.CompleteClaimer = (*Store)(nil)
 )
 
-// Store is an [exyron.Storage] in memory. It is also an [exyron.Pauser], an [exyron.Waiter] and an
-// [exyron.JobWaiter]. Make one with [New]. It starts no goroutine and no timer.
+// Store is an [exyron.Storage] in memory. It is also an [exyron.Pauser], an [exyron.Waiter], an
+// [exyron.CompleteClaimer] and an [exyron.JobWaiter]. Make one with [New]. It starts no goroutine
+// and no timer.
 //
 // Jobs leave a queue in the order in which they arrived, whatever their CreatedAt. Enqueue
 // adds all jobs of a call or none.
@@ -261,6 +263,34 @@ func (s *Store) Complete(ctx context.Context, claim exyron.Claim, result json.Ra
 		return err
 	}
 	defer s.mu.Unlock()
+	return s.complete(claim, result)
+}
+
+// CompleteAndClaim implements [exyron.CompleteClaimer].
+func (s *Store) CompleteAndClaim(ctx context.Context, claim exyron.Claim, result json.RawMessage, name string) (*exyron.Claim, error) {
+	if err := exyron.CheckQueue(name); err != nil {
+		return nil, err
+	}
+	if err := exyron.CheckResult(result); err != nil {
+		return nil, fmt.Errorf("job %q: %w", claim.Job.ID, err)
+	}
+	if err := s.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	if err := s.complete(claim, result); err != nil {
+		return nil, err
+	}
+	if q := s.queues[name]; q != nil {
+		if claims := s.claim(q, 1); len(claims) > 0 {
+			return &claims[0], nil
+		}
+	}
+	return nil, nil
+}
+
+// complete does the work of Complete. s.mu must be held.
+func (s *Store) complete(claim exyron.Claim, result json.RawMessage) error {
 	r := s.end(claim)
 	if r == nil {
 		return fault.New(exyron.ErrClaimLost, "%q", claim.Job.ID)
