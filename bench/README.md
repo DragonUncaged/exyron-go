@@ -24,71 +24,80 @@ The Node worker fetches jobs ahead: up to twice as many as it has slots, and at 
 
 ## Results
 
-These are the numbers of [this run](https://github.com/DragonUncaged/exyron-go/actions/runs/52298652365) on a machine of GitHub, which it shares with others. In that run Redis and the workers still shared all 4 cores.
+These are the numbers of [this run](https://github.com/DragonUncaged/exyron-go/actions/runs/52354367439) on a machine of GitHub, which it shares with others.
 
-- 28 December 2026, 12:51 UTC. Intel Xeon Platinum 8573C, 4 cores, Linux 7.0.0.
+- 28 December 2026, 18:07 UTC. AMD EPYC 9V45, Linux 7.0.0.
+- 4 cores: the workers and the measuring program may use 3 of them (0 to 2), and Redis has the fourth for itself. The 4 are 2 cores with 2 threads each, so the one of Redis is a thread that still shares its core with a thread of the workers.
 - Go 1.27.5, Node 24.22.3, Redis 8.12.2.
-- Commit 04f8154 of this repository, and d33aa18 of the Node project.
-- The load of the machine before each round was 2.45, 1.73, 1.93, 1.70 and 1.45.
+- Commit a222911 of this repository, and d33aa18 of the Node project.
+- The load of the machine before each round was 1.36, 1.27, 1.61, 1.51 and 1.32.
 
 | Measure | Go | Node | Go to Node | Target | Result |
 |---|---|---|---|---|---|
-| Jobs a second, doing nothing, 1 at once | 8240 (7987 to 8355) | 10331 (10037 to 10492) | 0.80 (0.79 to 0.81) | not below Node | missed |
-| Jobs a second, doing nothing, 10 at once | 27262 (27154 to 27706) | 30317 (29548 to 31132) | 0.90 (0.89 to 0.92) | not below Node | missed |
-| Jobs a second, doing nothing, 100 at once | 30306 (30132 to 30648) | 35442 (34752 to 35535) | 0.85 (0.85 to 0.87) | not below Node | missed |
-| Jobs a second, hashing 1 MB, 10 at once | 3250 (3235 to 3300) | 1278 (1275 to 1299) | 2.54 (2.54 to 2.55) | 3 times Node, on 8 cores | cannot be answered with 4 cores |
-| The same, one Node process for each core | 3250 (3235 to 3300) | 2993 (2972 to 3031) | 1.09 (1.09 to 1.09) |  |  |
-| Memory in MB, waiting for jobs | 10.8 (10.7 to 10.8) | 80.5 (80.2 to 81.0) | 0.13 (0.13 to 0.13) | under 20 MB and a third of Node | met |
-| Highest memory in MB, doing nothing, 100 at once | 17.0 (16.9 to 17.1) | 244.6 (240.0 to 247.0) | 0.07 (0.07 to 0.07) | under 20 MB and a third of Node | met |
-| Highest memory in MB, hashing, 10 at once | 16.1 (15.9 to 16.1) | 198.4 (195.7 to 198.7) | 0.08 (0.08 to 0.08) |  |  |
-| The same, one Node process for each core, added up | 16.1 (15.9 to 16.1) | 463.3 (455.0 to 464.6) | 0.03 (0.03 to 0.04) |  |  |
-| Milliseconds from adding to start, median | 0.357 (0.347 to 0.378) | 0.366 (0.351 to 0.370) | 0.99 (0.97 to 1.03) |  |  |
-| Milliseconds from adding to start, 99th percentile | 0.511 (0.497 to 0.545) | 0.654 (0.624 to 0.686) | 0.78 (0.77 to 0.82) | not above Node | met |
-| Allocations for each job in the store | 43.0 (43.0 to 43.0) |  |  | 45 or fewer | met |
-| The same, completed with the claim of the next job | 38.0 (38.0 to 38.0) |  |  |  |  |
+| Jobs a second, doing nothing, 1 at once | 15929 (15454 to 15997) | 17427 (17008 to 18147) | 0.90 (0.86 to 0.94) | not below Node | missed |
+| Jobs a second, doing nothing, 10 at once | 44432 (43827 to 45095) | 52688 (51489 to 53505) | 0.84 (0.83 to 0.88) | not below Node | missed |
+| Jobs a second, doing nothing, 100 at once | 53323 (52225 to 55095) | 48417 (47120 to 49331) | 1.10 (1.06 to 1.17) | not below Node | met |
+| Jobs a second, hashing 1 MB, 10 at once | 4922 (4877 to 4945) | 1942 (1861 to 1966) | 2.55 (2.52 to 2.62) | 3 times Node, on 8 cores | cannot be answered with 3 cores for the workers |
+| The same, one Node process for each core | 4922 (4877 to 4945) | 4640 (4505 to 4688) | 1.06 (1.05 to 1.08) |  |  |
+| Memory in MB, waiting for jobs | 10.5 (10.5 to 10.6) | 80.8 (80.4 to 81.2) | 0.13 (0.13 to 0.13) | under 20 MB and a third of Node | met |
+| Highest memory in MB, doing nothing, 100 at once | 16.8 (16.6 to 17.1) | 264.8 (251.4 to 274.1) | 0.06 (0.06 to 0.07) | under 20 MB and a third of Node | met |
+| Highest memory in MB, hashing, 10 at once | 16.0 (15.8 to 16.1) | 198.8 (197.3 to 200.2) | 0.08 (0.08 to 0.08) |  |  |
+| The same, one Node process for each core, added up | 16.0 (15.8 to 16.1) | 408.3 (405.1 to 417.5) | 0.04 (0.04 to 0.04) |  |  |
+| Milliseconds from adding to start, median | 0.164 (0.162 to 0.171) | 0.197 (0.191 to 0.202) | 0.85 (0.81 to 0.86) |  |  |
+| Milliseconds from adding to start, 99th percentile | 0.568 (0.304 to 0.660) | 0.942 (0.360 to 1.285) | 0.70 (0.24 to 1.58) | not above Node | met |
+| Allocations for each job in the store | 27.0 (27.0 to 27.0) |  |  | 45 or fewer | met |
+| The same, completed with the claim of the next job | 26.0 (26.0 to 26.0) |  |  |  |  |
 
 Each cell has the median of the five rounds, and the lowest and the highest. "Go to Node" is worked out for each round by itself.
 
 ### Which targets are met
 
-- **Met:** the memory, both while waiting and at its highest, the 99th percentile of the time from adding a job to its start, and the allocations, 43 for each job.
-- **Missed:** jobs a second with a handler that does nothing. The Go version does 80% as many as Node with 1 at once, 90% with 10 and 85% with 100. With 100 at once, the run before met the target.
-- **Not answered:** whether hashing is 3 times as fast as Node. That target is for 8 cores or more, and this machine has 4. Here it is 2.54 times one Node process, and a little more than four of them. Those four need 463 MB, or 301 MB if what they share is counted once.
+- **Met:** jobs a second with 100 at once, where the Go version does 10% more than Node. The memory, both while waiting and at its highest. The 99th percentile of the time from adding a job to its start, by the median of the five rounds; single rounds went from a quarter of Node's time to one and a half times. The allocations, 27 for each job, where there were 43.
+- **Missed:** jobs a second with 1 at once, 90% of Node, and with 10 at once, 84%.
+- **Not answered:** whether hashing is 3 times as fast as Node. That target is for 8 cores or more, and the workers have 3 here. It is 2.55 times one Node process, and 6% more than three of them. Those three need 408 MB, or 300 MB if what they share is counted once.
 
-### Why the empty jobs are slower
+### What changed in the measurement
 
-What each job cost, in microseconds of processor time, and in calls of a script at Redis:
+Until now Redis and the workers shared all 4 cores. A worker that uses more cores then takes more time from Redis, and loses wherever Redis is the limit, which says more about the machine than about the library. So Redis now has one core for itself and the workers have the other 3, and the table below has a new column for the time that Redis spends inside the scripts.
 
-| Measure | Version | Worker | Redis | Calls |
-|---|---|---|---|---|
-| nothing at 1 | Go | 81.7 (80.7 to 84.0) | 60.6 (59.4 to 62.6) | 1.00 (1.00 to 1.00) |
-| nothing at 1 | Node | 47.3 (46.5 to 48.5) | 49.7 (48.9 to 51.5) | 1.00 (1.00 to 1.00) |
-| nothing at 10 | Go | 40.3 (39.6 to 41.1) | 36.3 (35.7 to 36.4) | 1.00 (1.00 to 1.00) |
-| nothing at 10 | Node | 29.9 (29.2 to 30.4) | 31.5 (30.7 to 32.4) | 1.00 (1.00 to 1.00) |
-| nothing at 100 | Go | 32.7 (32.3 to 33.9) | 33.0 (32.5 to 33.1) | 1.00 (1.00 to 1.00) |
-| nothing at 100 | Node | 26.2 (26.0 to 26.7) | 27.1 (27.0 to 27.6) | 1.00 (1.00 to 1.00) |
-| hash at 10 | Go | 1121.9 (1104.8 to 1122.3) | 81.0 (79.8 to 82.6) | 1.00 (1.00 to 1.00) |
-| hash at 10 | Node | 797.2 (785.1 to 799.0) | 59.0 (57.3 to 61.8) | 1.00 (1.00 to 1.00) |
-| hash at 10 | Node, a process for each core | 1157.3 (1143.2 to 1161.8) | 88.5 (86.3 to 90.4) | 1.00 (1.00 to 1.00) |
+With shared cores, the code before the changes of this round did 0.80, 0.90 and 0.85 of Node's jobs a second with 1, 10 and 100 at once. The same code with Redis on its own core did 0.96, 0.77 and 0.90.
 
-- **Redis has no time left.** With 10 and with 100 at once, Redis is busy for 99% of the time or more with the Go version, and for about 96% with Node. It runs scripts on one core, so what a job costs there decides how many there can be. Both versions run the same script once for each job, but a job of the Go version costs Redis 15 to 22% more in this run. The likely reason is that its calls reach Redis in smaller pieces, each of which has to be read and answered by itself. That was not measured.
-- **Waiting for each answer.** With 1 at once, the Go worker has nothing to do until Redis has answered. The Node worker has fetched the next jobs before, and can go on with one of them.
-- **Goroutines that wake each other.** A call goes from the goroutine of the job to one of the driver that writes, and comes back through one that reads. In the profile with 1 at once, about 19% of the processor time of the worker goes into threads that fall asleep and wake up for that, and 16% into writing to the connection. With 100 at once, the threads need only 2%.
+### Why 1 and 10 at once are slower
 
-### The run before
+What each job cost, in microseconds of processor time, how many of those of Redis passed inside the scripts, as Redis counts them, and calls of a script at Redis:
 
-[The run before](https://github.com/DragonUncaged/exyron-go/actions/runs/52296699565) had the same commit but another machine, an Intel Xeon 6975P-C with 4 cores. The memory and the allocations agree. These are the others:
+| Measure | Version | Worker | Redis | Inside the scripts | Calls |
+|---|---|---|---|---|---|
+| nothing at 1 | Go | 46.1 (45.6 to 46.9) | 32.5 (32.3 to 33.5) | 15.4 (15.3 to 15.8) | 1.00 (1.00 to 1.00) |
+| nothing at 1 | Node | 29.3 (28.2 to 30.5) | 32.5 (30.8 to 33.4) | 15.6 (14.6 to 15.8) | 1.00 (1.00 to 1.00) |
+| nothing at 10 | Go | 23.4 (22.2 to 23.8) | 22.2 (22.0 to 22.6) | 17.5 (17.4 to 17.9) | 1.00 (1.00 to 1.00) |
+| nothing at 10 | Node | 19.6 (19.1 to 20.0) | 17.9 (17.6 to 18.3) | 14.2 (14.0 to 14.6) | 1.00 (1.00 to 1.00) |
+| nothing at 100 | Go | 15.7 (15.2 to 16.9) | 18.7 (18.1 to 19.1) | 17.0 (16.5 to 17.4) | 1.00 (1.00 to 1.00) |
+| nothing at 100 | Node | 21.0 (20.8 to 21.5) | 19.5 (19.3 to 19.7) | 17.3 (17.3 to 17.7) | 1.00 (1.00 to 1.00) |
+| hash at 10 | Go | 591.1 (586.7 to 597.1) | 36.6 (36.3 to 37.9) | 25.1 (24.7 to 26.2) | 1.00 (1.00 to 1.00) |
+| hash at 10 | Node | 524.6 (518.0 to 548.0) | 42.1 (32.1 to 48.7) | 26.4 (19.6 to 32.0) | 1.00 (1.00 to 1.00) |
+| hash at 10 | Node, a process for each core | 634.8 (628.5 to 642.9) | 47.9 (46.6 to 50.8) | 29.0 (28.5 to 32.3) | 1.00 (1.00 to 1.00) |
 
-| Measure | Go to Node, this run | Go to Node, the run before |
-|---|---|---|
-| Doing nothing, 1 at once | 0.80 (0.79 to 0.81) | 0.81 (0.80 to 0.85) |
-| Doing nothing, 10 at once | 0.90 (0.89 to 0.92) | 0.94 (0.93 to 0.96) |
-| Doing nothing, 100 at once | 0.85 (0.85 to 0.87) | 1.00 (0.99 to 1.02) |
-| Hashing, 10 at once | 2.54 (2.54 to 2.55) | 2.52 (2.50 to 2.54) |
-| Adding to start, median | 0.99 (0.97 to 1.03) | 0.84 (0.83 to 0.86) |
-| Adding to start, 99th percentile | 0.78 (0.77 to 0.82) | 0.64 (0.57 to 0.73) |
+- **With 10 and 100 at once, Redis is the limit.** Jobs a second times the time of Redis for each job shows how busy its core is: 99% with the Go version, and 94% with Node. So what a job costs Redis decides how many there can be. With 100 at once a job of the Go version costs Redis a little less than one of Node, 18.7 against 19.5 microseconds, and the Go version does more of them. With 10 at once it costs 24% more, 22.2 against 17.9.
+- **Most of that is inside the scripts.** This text used to suppose that the calls of the Go version reach Redis in smaller pieces, each of which Redis has to read and answer by itself. The new column shows that this is the smaller part. Of the 4.3 microseconds more with 10 at once, 1.0 is outside the scripts, where Redis reads and answers, and 3.3 are inside them, although both versions run the same script once for each job. Why the script takes longer there was not measured. Sending calls together did help: before the worker did that, a job cost Redis 33 to 35% more with 10 at once in three runs, and since then 19 to 24% in three runs.
+- **With 1 at once, the worker waits for its own threads.** Redis is busy only half of the time, and a job costs it the same with both versions. But a call goes from the goroutine of the job to one of the driver that writes, and comes back through one that reads. In the profile, 26% of the processor time of the worker goes into threads that fall asleep and wake up for that, 24% into writing to the connection and 18% into reading from it. Node does all of it in one thread, and has fetched the next jobs before, so it can go on with one of them while Redis answers.
 
-One result is another one: with 100 at once, the run before was level with Node and met the target. The numbers of jobs a second are up to 51% higher there, because the processor is another one, and the processor also changes how close the two versions are. So compare the two versions within a run, and not one run with another.
+### The runs before
+
+Two more runs had the same commit. [The run before](https://github.com/DragonUncaged/exyron-go/actions/runs/52352306329) had the same kind of processor, and [the first one](https://github.com/DragonUncaged/exyron-go/actions/runs/52350088952) an Intel Xeon 6973P-C. The memory and the allocations agree in all three. These are the others:
+
+| Measure | Go to Node, this run | The run before | The first one |
+|---|---|---|---|
+| Doing nothing, 1 at once | 0.90 (0.86 to 0.94) | 0.92 (0.88 to 0.94) | 0.89 (0.89 to 0.90) |
+| Doing nothing, 10 at once | 0.84 (0.83 to 0.88) | 0.85 (0.83 to 0.88) | 0.88 (0.86 to 0.90) |
+| Doing nothing, 100 at once | 1.10 (1.06 to 1.17) | 1.11 (1.10 to 1.14) | 0.92 (0.89 to 0.95) |
+| Hashing, 10 at once | 2.55 (2.52 to 2.62) | 2.51 (2.50 to 2.56) | 2.26 (2.22 to 2.39) |
+| Adding to start, median | 0.85 (0.81 to 0.86) | 0.82 (0.81 to 0.92) | 0.87 (0.81 to 0.89) |
+| Adding to start, 99th percentile | 0.70 (0.24 to 1.58) | 1.12 (0.24 to 1.86) | 0.70 (0.69 to 0.71) |
+
+Two results are other ones. With 100 at once, the first run missed the target. And in the run before, the 99th percentile was above Node's in 3 of 5 rounds, which its table calls within the noise: in both runs on this kind of processor, single rounds of either version had a 99th percentile of two to four times that of other rounds.
+
+With 1 at once the processor decides a lot. Three earlier runs of this round, before calls were sent together, had 0.96, 0.96 and 0.99 on two older kinds of processor, and these three have 0.89 to 0.92 on two newer ones. No run had the same kind of processor with and without that change. The profiles show that the driver never waits for other calls when there is only one, so the machines are the likely reason, but that is not proven. So compare the two versions within a run, and not one run with another.
 
 ## How to run it
 

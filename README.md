@@ -144,7 +144,7 @@ func TestStore(t *testing.T) {
 
 ## Speed and memory
 
-On a machine with 4 cores, a worker needed 10.8 MB while it waited for jobs and at most 17.0 MB with 100 at once, where the Node version needed 80.5 and 245 MB. With a handler that does nothing it missed the target of being level with Node: 8,240 jobs a second against 10,331 with 1 at once, and 30,306 against 35,442 with 100. On another machine it was level with 100 at once. With a handler that hashes 1 MB it did 2.5 times as many jobs as one Node process and a few more than four; [bench](bench/README.md) has all numbers and targets, and says how they were measured.
+On a machine with 4 cores, of which Redis had one for itself, a worker needed 10.5 MB while it waited for jobs and at most 16.8 MB with 100 at once, where the Node version needed 80.8 and 265 MB. With a handler that does nothing it did 15,929 jobs a second against 17,427 of Node with 1 at once, 44,432 against 52,688 with 10, and 53,323 against 48,417 with 100. So it met the target of being level with Node with 100 at once, and missed it with 1 and with 10; on another machine it missed it with 100 too. With a handler that hashes 1 MB it did 2.55 times as many jobs as one Node process and a few more than three of them. Until now Redis shared its cores with the workers in this measurement, and the Go version did 0.80, 0.90 and 0.85 of Node's jobs with 1, 10 and 100 at once; [bench](bench/README.md) has all numbers and targets, and says how they were measured and why that changed.
 
 ## Build and test
 
