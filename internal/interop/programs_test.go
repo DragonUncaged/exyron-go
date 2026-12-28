@@ -134,7 +134,7 @@ func prepare(t *testing.T) *setup {
 	}
 	for _, name := range []string{"core", "backend-redis"} {
 		folder := filepath.Join(project, "packages", name)
-		if _, err := os.Stat(filepath.Join(folder, "dist", "index.js")); err != nil {
+		if _, err := os.Stat(filepath.Join(folder, "dist", "index.js")); err != nil { //nolint:gosec // The variable is there to name this folder.
 			t.Fatalf("the Node package %s is not built: %v", name, err)
 		}
 		if err := os.Symlink(folder, filepath.Join(scope, name)); err != nil {
@@ -146,7 +146,7 @@ func prepare(t *testing.T) *setup {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "main.mjs")
-	if err := os.WriteFile(script, source, 0o600); err != nil {
+	if err := os.WriteFile(script, source, 0o600); err != nil { //nolint:gosec // in a folder of the test
 		t.Fatal(err)
 	}
 	return &setup{url: address, programs: map[language][]string{inGo: {program}, inNode: {"node", script}}}

@@ -127,8 +127,7 @@ func serve(ctx context.Context, url, prefix string) error {
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	stopped := make(chan error, 1)
-	stopped <- nil // unless there is a worker
+	var stopped chan error // gets the end of the worker, once there is one
 	for input := json.NewDecoder(os.Stdin); ; {
 		var c command
 		if err := input.Decode(&c); errors.Is(err, io.EOF) {
@@ -137,19 +136,25 @@ func serve(ctx context.Context, url, prefix string) error {
 			return err
 		}
 		var answer reply
-		if c.Do == "work" {
+		switch {
+		case c.Do != "work":
+			answer, err = p.do(ctx, c)
+		case stopped != nil:
+			err = errors.New("there is a worker already")
+		default:
 			var worker *exyron.Worker
 			if worker, err = p.worker(c.Work); err == nil {
-				<-stopped
+				stopped = make(chan error, 1)
 				go func() { stopped <- worker.Run(ctx) }()
 			}
-		} else {
-			answer, err = p.do(ctx, c)
 		}
 		if err != nil {
 			answer.Error = err.Error()
 		}
 		p.print(message{Reply: &answer})
+	}
+	if stopped == nil {
+		return nil
 	}
 	stop()
 	return <-stopped

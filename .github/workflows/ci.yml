@@ -148,7 +148,7 @@ jobs:
           corepack pnpm --filter @exyron/core run build
           corepack pnpm --filter @exyron/backend-redis run build
       - name: Test
-        run: go -C internal/interop test -race -v -count=1 -timeout 5m ./... | tee "$RUNNER_TEMP/interop.txt"
+        run: go -C internal/interop test -race -v -count=1 -parallel 11 -timeout 5m ./... | tee "$RUNNER_TEMP/interop.txt"
       - name: Check that every case ran
         run: |
           missing=0
