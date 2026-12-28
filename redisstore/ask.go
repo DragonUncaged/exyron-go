@@ -73,7 +73,17 @@ func (s *Store) run(ctx context.Context, script script, keys, args []string) fun
 // ask makes one call of the driver and returns the reply. If there is none, the error in it is
 // one that the user of a store may see: that of ctx, an ErrStoreClosed or an errNoAnswer.
 func (s *Store) ask(ctx context.Context, call func() rueidis.RedisResult) rueidis.RedisResult {
-	return s.askAll(ctx, 1, func() []rueidis.RedisResult { return []rueidis.RedisResult{call()} })[0]
+	var reply rueidis.RedisResult
+	if err := s.through(ctx, func() error {
+		reply = call()
+		return reply.NonRedisError()
+	}); err != nil {
+		return rueidis.NewErrorResult(err)
+	}
+	if err := reply.NonRedisError(); err != nil {
+		return rueidis.NewErrorResult(s.visible(ctx, err))
+	}
+	return reply
 }
 
 // askAgain is like ask, but tries once more if there was no answer. It is for calls that change
@@ -88,34 +98,57 @@ func (s *Store) askAgain(ctx context.Context, call func() rueidis.RedisResult) r
 }
 
 // askAll is like ask for several commands that are sent together. call returns n replies.
-//
-// The call has a goroutine of its own, because the driver waits for a new connection without a
-// look at ctx. It does look before it sends anything.
 func (s *Store) askAll(ctx context.Context, n int, call func() []rueidis.RedisResult) []rueidis.RedisResult {
-	all := func(err error) []rueidis.RedisResult {
-		replies := make([]rueidis.RedisResult, n)
-		for i := range replies {
-			replies[i] = rueidis.NewErrorResult(err)
-		}
-		return replies
-	}
-	if err := ctx.Err(); err != nil {
-		return all(err)
-	}
-	answer := make(chan []rueidis.RedisResult, 1)
-	if !s.spawn(func() { answer <- call() }) {
-		return all(exyron.ErrStoreClosed)
-	}
-	select {
-	case replies := <-answer:
-		for i, reply := range replies {
+	var replies []rueidis.RedisResult
+	if err := s.through(ctx, func() error {
+		replies = call()
+		for _, reply := range replies {
 			if err := reply.NonRedisError(); err != nil {
-				replies[i] = rueidis.NewErrorResult(s.visible(ctx, err))
+				return err
 			}
 		}
-		return replies
+		return nil
+	}); err != nil {
+		failed := make([]rueidis.RedisResult, n)
+		for i := range failed {
+			failed[i] = rueidis.NewErrorResult(err)
+		}
+		return failed
+	}
+	for i, reply := range replies {
+		if err := reply.NonRedisError(); err != nil {
+			replies[i] = rueidis.NewErrorResult(s.visible(ctx, err))
+		}
+	}
+	return replies
+}
+
+// through makes a call of the driver, which returns an error if there was no answer. It returns
+// one itself, and at once, if ctx ends or the store is closed. The call may still go on then, and
+// what it sets must not be read.
+func (s *Store) through(ctx context.Context, call func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if since, ok := s.gate.enter(); ok {
+		err := call()
+		s.gate.leave(since, err)
+		if !errors.Is(err, errNotNow) {
+			return nil
+		}
+	}
+	done := make(chan struct{})
+	if !s.spawn(func() {
+		s.gate.around(call)
+		close(done)
+	}) {
+		return exyron.ErrStoreClosed
+	}
+	select {
+	case <-done:
+		return nil
 	case <-ctx.Done():
-		return all(ctx.Err())
+		return ctx.Err()
 	}
 }
 

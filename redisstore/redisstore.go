@@ -46,6 +46,7 @@ type Store struct {
 	life     context.Context // of the connections, and of the goroutines that go on between calls
 	end      func()          // ends life
 	listed   sync.Map        // names of queues that a call of scheduleJob has registered
+	gate     *gate           // for the calls of client
 	line     *line           // for ClaimWait
 	ends     ends            // for JobWait
 	mu       sync.Mutex      // guards what follows, and the start of a goroutine in running
@@ -104,14 +105,16 @@ func Open(ctx context.Context, url string, options ...Option) (*Store, error) {
 	// Until the store is open, it ends together with ctx.
 	detach := context.AfterFunc(ctx, end)
 	driver.DialCtxFn = endWith(life, driver.DialCtxFn)
-	client, err := rueidis.NewClient(driver) // It connects at once.
+	gate, gated := newGate(), driver
+	gated.DialCtxFn = gate.dial(driver.DialCtxFn)
+	client, err := rueidis.NewClient(gated) // It connects at once.
 	if client == nil {
 		end()
 		return nil, fmt.Errorf("redisstore: %w", err)
 	}
 	s := &Store{
 		client: client, password: driver.Password, scripts: scripts, prefix: config.prefix + ":",
-		life: life, end: end, line: newLine(driver), waits: map[*wait]struct{}{},
+		life: life, end: end, gate: gate, line: newLine(driver), waits: map[*wait]struct{}{},
 		ends: ends{driver: driver, every: config.endsEvery, jobs: map[string]*awaited{}},
 	}
 	if err == nil {
@@ -168,8 +171,10 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	s.gone = true
 	s.mu.Unlock()
+	s.gate.close()
 	s.end() // first, or the driver would wait for calls that are under way
 	s.client.Close()
+	s.gate.wait()
 	s.running.Wait()
 	s.line.close()
 	return nil
