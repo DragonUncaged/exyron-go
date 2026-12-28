@@ -47,10 +47,10 @@ const (
 func measures() []measure {
 	both := []version{inGo, inNode}
 	return []measure{
-		{name: nothing1, how: (*bench).throughput, versions: both, kind: work.Nothing, slots: 1, warmUp: 10_000, jobs: 40_000},
-		{name: nothing10, how: (*bench).throughput, versions: both, kind: work.Nothing, slots: 10, warmUp: 30_000, jobs: 120_000},
-		{name: nothing100, how: (*bench).throughput, versions: both, kind: work.Nothing, slots: 100, warmUp: 40_000, jobs: 160_000},
-		{name: hash10, how: (*bench).throughput, versions: []version{inGo, inNode, inNodes}, kind: work.Hash, slots: 10, warmUp: 3_000, jobs: 15_000},
+		{name: nothing1, how: (*bench).throughput, versions: both, kind: work.Nothing, slots: 1, warmUp: 20_000, jobs: 90_000},
+		{name: nothing10, how: (*bench).throughput, versions: both, kind: work.Nothing, slots: 10, warmUp: 50_000, jobs: 200_000},
+		{name: nothing100, how: (*bench).throughput, versions: both, kind: work.Nothing, slots: 100, warmUp: 50_000, jobs: 250_000},
+		{name: hash10, how: (*bench).throughput, versions: []version{inGo, inNode, inNodes}, kind: work.Hash, slots: 10, warmUp: 4_000, jobs: 20_000},
 		{name: waiting, how: (*bench).waiting, versions: both, kind: work.Nothing, slots: 100},
 		{name: start, how: (*bench).start, versions: both, kind: work.Clock, slots: 10, warmUp: 1_000, jobs: 3_000},
 		{name: allocations, how: (*bench).allocations, versions: []version{inGo}, warmUp: 1_000, jobs: 5_000},
@@ -363,11 +363,10 @@ func (b *bench) profile(ctx context.Context, folder string) error {
 }
 
 func (b *bench) profileAllocations(ctx context.Context, m measure, name string) error {
-	usual := runtime.MemProfileRate
+	// The rate has to stay until the profile is written, which scales the counts by it.
+	defer func(usual int) { runtime.MemProfileRate = usual }(runtime.MemProfileRate)
 	runtime.MemProfileRate = 1
-	_, err := b.allocations(ctx, m, inGo)
-	runtime.MemProfileRate = usual
-	if err != nil {
+	if _, err := b.allocations(ctx, m, inGo); err != nil {
 		return err
 	}
 	file, err := os.Create(name) //nolint:gosec // in the folder that the user names

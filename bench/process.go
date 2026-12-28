@@ -98,7 +98,7 @@ func (b *bench) close() error {
 	if b.redis != nil {
 		b.redis.Close()
 	}
-	return os.RemoveAll(b.dir)
+	return os.RemoveAll(b.dir) //nolint:gosec // the folder that prepare has made
 }
 
 // checkAddress refuses the ports where a Redis or a Postgres with real data is likely to be.
