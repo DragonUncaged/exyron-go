@@ -175,7 +175,7 @@ func (s *Store) keepWatch(ctx context.Context, w *watch) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !s.renew(w) {
+			if !s.renew(w) { //nolint:contextcheck // The events have a context of their own, which ends with this one.
 				return
 			}
 		case <-w.now:
