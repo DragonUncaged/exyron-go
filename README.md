@@ -58,7 +58,6 @@ func main() {
 This is early work and nothing is released. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
 
 - **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
-- **Adding a job and waiting for its result.** Until then, `client.Job` reads a job with its status and result.
 - Tools for the dead letters, repeated jobs, and gRPC.
 
 ## Adding jobs
@@ -81,6 +80,26 @@ if err != nil && job != nil {
 
 A second call of `SendMail.Enqueue` would make another job, and both could run. The documentation of `Client.Enqueue` says what each error means.
 
+## Waiting for the result
+
+`Call` adds a job, waits until a worker has run it, and returns what the handler returned. The worker can be in another program, and be one of the Node version:
+
+```go
+var ResizeImage = exyron.NewTask[Resize, Resized]("image.resize")
+
+ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // for the wait
+defer cancel()
+small, err := ResizeImage.Call(ctx, client, Resize{URL: "cat.png", Width: 200})
+```
+
+What it promises, and what not:
+
+- **It waits for the end, not for the first run.** A job that fails gets its other runs as always. If it is given up, the error holds an `*exyron.JobError` with the message that was stored.
+- **`ctx` limits the wait, not the job.** When `ctx` ends, the job stays in its queue or goes on running. The error is an `*exyron.CallError` with the job, and `ResizeImage.Await(ctx, client, id)` waits for it again, also from another program or after a restart.
+- **It never adds a second job.** If a connection breaks while the job is added, the `CallError` says so with `Added` false. Pass its `Job` to `client.Enqueue`, as above, and then use `Await`.
+- **Give it a `ctx` that ends.** While the store cannot be reached, it goes on trying.
+- **A handler cannot call a job of the queue it works for.** It would keep a slot that the other job may need, and if all slots wait, nothing goes on. `Call` returns an error then. If you know that a slot stays free, use `Enqueue` and `Await`.
+
 ## Running jobs
 
 The handler of a task is an ordinary function, `func(ctx context.Context, in In) (Out, error)`, that a test can call without a queue. Three things to know before writing one:
@@ -101,7 +120,7 @@ A worker stops when the context of `Run` ends. Running jobs then have 25 seconds
 
 `exyron.Storage` says what a store has to do. `memstore` is a store in the memory of one program, for tests: its jobs run only in the program that adds them, and are gone when it ends.
 
-`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, whether it uses the Go or the Node version. A test runs both on one queue, on the oldest and the newest Redis: each adds jobs for the other, does the next run of a job that failed in the other, follows a pause that the other set, finishes the jobs of the other after it was killed, and leaves the other a job that runs for longer than a minute. It is a module of its own, so that only programs that use it need a Redis driver.
+`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, whether it uses the Go or the Node version. A test runs both on one queue, on the oldest and the newest Redis: each adds jobs for the other, does the next run of a job that failed in the other, follows a pause that the other set, finishes the jobs of the other after it was killed, leaves the other a job that runs for longer than a minute, and waits for the result of a job that the other runs. It is a module of its own, so that only programs that use it need a Redis driver.
 
 ```go
 store, err := redisstore.Open(ctx, "redis://localhost:6379", redisstore.KeyPrefix("shop"))
@@ -112,6 +131,8 @@ defer store.Close()
 ```
 
 A worker with nothing to do waits at Redis for the next job, on a second connection that all its queues share. The first queue that waits sees a new job at once, and the others within about a second.
+
+While a program waits for results, the store has one more connection, on which Redis tells it that a job has ended. As such a message can get lost, the store also asks for the status of all jobs that are waited for, once a second and with all of them in one go. So a call sees the end of its job at once, or else about a second later. It costs two reads of the job, and a short question for each second it waits. All of this ends a second or two after the last call.
 
 You can use `storagetest` to check the storage contract. A store with a server needs its own tests for format version mismatches and calls that fail partway through because the connection is lost.
 

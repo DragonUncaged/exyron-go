@@ -22,13 +22,14 @@ import (
 )
 
 var (
-	_ exyron.Storage = (*Store)(nil)
-	_ exyron.Pauser  = (*Store)(nil)
-	_ exyron.Waiter  = (*Store)(nil)
+	_ exyron.Storage   = (*Store)(nil)
+	_ exyron.Pauser    = (*Store)(nil)
+	_ exyron.Waiter    = (*Store)(nil)
+	_ exyron.JobWaiter = (*Store)(nil)
 )
 
-// Store is an [exyron.Storage] in memory. It is also an [exyron.Pauser] and an
-// [exyron.Waiter]. Make one with [New]. It starts no goroutine and no timer.
+// Store is an [exyron.Storage] in memory. It is also an [exyron.Pauser], an [exyron.Waiter] and an
+// [exyron.JobWaiter]. Make one with [New]. It starts no goroutine and no timer.
 //
 // Jobs leave a queue in the order in which they arrived, whatever their CreatedAt. Enqueue
 // adds all jobs of a call or none.
@@ -47,9 +48,10 @@ type Store struct {
 // heap, and while it is active it is in the active jobs of its queue.
 type record struct {
 	job       exyron.Job
-	place     uint64    // orders jobs of one priority, or of one RunAt while it is delayed
-	token     string    // of the last claim; empty after a job was put back
-	confirmed time.Time // when the claim was made or last confirmed
+	place     uint64        // orders jobs of one priority, or of one RunAt while it is delayed
+	token     string        // of the last claim; empty after a job was put back
+	confirmed time.Time     // when the claim was made or last confirmed
+	ended     chan struct{} // closed when the job ends; nil while nobody waits for that
 }
 
 type queue struct {
@@ -268,6 +270,7 @@ func (s *Store) Complete(ctx context.Context, claim exyron.Claim, result json.Ra
 	if len(result) > 0 {
 		r.job.Result = slices.Clone(result)
 	}
+	r.tellEnd()
 	return nil
 }
 
@@ -295,6 +298,7 @@ func (s *Store) Fail(ctx context.Context, claim exyron.Claim, failure exyron.Fai
 	}
 	if !again {
 		r.job.Status = failure.Status
+		r.tellEnd()
 		return nil
 	}
 	r.job.Attempt++
@@ -409,6 +413,48 @@ func (s *Store) Job(ctx context.Context, id string) (*exyron.Job, error) {
 		return nil, fault.New(exyron.ErrJobNotFound, "%q", id)
 	}
 	return clone(&r.job), nil
+}
+
+// JobWait implements [exyron.JobWaiter]. It sees the end of a job at once.
+func (s *Store) JobWait(ctx context.Context, id string) (*exyron.Job, error) {
+	for {
+		job, end, err := s.jobOrEnd(ctx, id)
+		if err != nil || job != nil {
+			return job, err
+		}
+		select {
+		case <-end:
+		case <-s.done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// jobOrEnd returns a job that has ended, or else a channel that is closed when it does.
+func (s *Store) jobOrEnd(ctx context.Context, id string) (*exyron.Job, <-chan struct{}, error) {
+	if err := s.begin(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer s.mu.Unlock()
+	r := s.jobs[id]
+	if r == nil {
+		return nil, nil, fault.New(exyron.ErrJobNotFound, "%q", id)
+	}
+	if r.job.Status.Ended() {
+		return clone(&r.job), nil, nil
+	}
+	if r.ended == nil {
+		r.ended = make(chan struct{})
+	}
+	return nil, r.ended, nil
+}
+
+// tellEnd lets the calls of JobWait return that wait for this job.
+func (r *record) tellEnd() {
+	if r.ended != nil {
+		close(r.ended)
+		r.ended = nil
+	}
 }
 
 // Pause implements [exyron.Pauser].

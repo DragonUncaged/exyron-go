@@ -24,10 +24,11 @@ const queue = "work"
 
 // command is one line of the input. Durations are in milliseconds.
 type command struct {
-	Do   string    `json:"do"`
-	Jobs []newJob  `json:"jobs"` // to add
-	IDs  []string  `json:"ids"`  // to read
-	Work behaviour `json:"work"`
+	Do    string    `json:"do"`
+	Jobs  []newJob  `json:"jobs"`  // to add or to call
+	InRow bool      `json:"inRow"` // to call one job after the other, and not all at once
+	IDs   []string  `json:"ids"`   // to read
+	Work  behaviour `json:"work"`
 }
 
 type newJob struct {
@@ -165,6 +166,8 @@ func (p *program) do(ctx context.Context, c command) (reply, error) {
 	switch c.Do {
 	case "add":
 		return p.add(ctx, c.Jobs)
+	case "call":
+		return p.call(ctx, c.Jobs, c.InRow)
 	case "read":
 		return p.read(ctx, c.IDs)
 	case "pause":
@@ -204,6 +207,10 @@ func prepare[In any](j newJob) (*exyron.Job, error) {
 	if err := json.Unmarshal(j.Payload, &in); err != nil {
 		return nil, err
 	}
+	return exyron.NewTask[In, any](j.Name).NewJob(in, options(j)...)
+}
+
+func options(j newJob) []exyron.Option {
 	options := []exyron.Option{exyron.Queue(queue), exyron.Priority(j.Priority), exyron.Delay(milliseconds(j.Delay))}
 	if j.Attempts > 0 {
 		options = append(options, exyron.MaxAttempts(j.Attempts), exyron.BackoffKind(exyron.BackoffFixed),
@@ -212,7 +219,52 @@ func prepare[In any](j newJob) (*exyron.Job, error) {
 	if j.Timeout > 0 {
 		options = append(options, exyron.Timeout(milliseconds(j.Timeout)))
 	}
-	return exyron.NewTask[In, any](j.Name).NewJob(in, options...)
+	return options
+}
+
+// call calls jobs and returns what became of them, in their order. The id is only known for a job
+// that died.
+func (p *program) call(ctx context.Context, list []newJob, inRow bool) (reply, error) {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	r := reply{Jobs: make([]job, len(list))}
+	failures := make([]error, len(list))
+	var calls sync.WaitGroup
+	for i, j := range list {
+		calls.Go(func() {
+			if j.Name == "silent" {
+				r.Jobs[i], failures[i] = answer[exyron.None](ctx, p.client, j)
+			} else {
+				r.Jobs[i], failures[i] = answer[any](ctx, p.client, j)
+			}
+		})
+		if inRow {
+			calls.Wait()
+		}
+	}
+	calls.Wait()
+	return r, errors.Join(failures...)
+}
+
+func answer[Out any](ctx context.Context, client *exyron.Client, j newJob) (job, error) {
+	var in any
+	if err := json.Unmarshal(j.Payload, &in); err != nil {
+		return job{}, err
+	}
+	out, err := exyron.NewTask[any, Out](j.Name).Call(ctx, client, in, options(j)...)
+	if err != nil {
+		call, called := errors.AsType[*exyron.CallError](err)
+		reason, ended := errors.AsType[*exyron.JobError](err)
+		if !called || !ended {
+			return job{}, err
+		}
+		return job{ID: call.Job.ID, Status: exyron.StatusDead, Error: reason.Message}, nil
+	}
+	if _, silent := any(out).(exyron.None); silent {
+		return job{Status: exyron.StatusCompleted}, nil
+	}
+	result, err := json.Marshal(out)
+	return job{Status: exyron.StatusCompleted, Result: result}, err
 }
 
 func (p *program) read(ctx context.Context, ids []string) (reply, error) {
@@ -231,8 +283,8 @@ func (p *program) read(ctx context.Context, ids []string) (reply, error) {
 	return r, nil
 }
 
-// worker returns a worker for three kinds of jobs. "echo" and "typed" return their payload, and
-// "silent" returns nothing.
+// worker returns a worker for four kinds of jobs. "echo" and "typed" return their payload, "silent"
+// returns nothing, and "doomed" fails with its payload as the reason.
 func (p *program) worker(b behaviour) (*exyron.Worker, error) {
 	worker, err := exyron.NewWorker(p.store, exyron.WorkerConfig{
 		Queues:          map[string]int{queue: b.Slots},
@@ -248,6 +300,10 @@ func (p *program) worker(b behaviour) (*exyron.Worker, error) {
 		exyron.Handle(worker, exyron.NewTask[any, exyron.None]("silent"), exyron.NoResult(func(ctx context.Context, in any) error {
 			_, err := handler[any](p, b)(ctx, in)
 			return err
+		})),
+		exyron.Handle(worker, exyron.NewTask[string, exyron.None]("doomed"), exyron.NoResult(func(ctx context.Context, in string) error {
+			_, err := handler[string](p, b)(ctx, in)
+			return errors.Join(err, errors.New(in))
 		})),
 	)
 }

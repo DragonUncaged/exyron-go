@@ -2,7 +2,7 @@
 // same with the Go version, and its source describes the commands and the lines that are printed.
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { Exyron } from '@exyron/core'
+import { Exyron, QueueEvents } from '@exyron/core'
 import { redis } from '@exyron/backend-redis'
 
 const queue = 'work'
@@ -31,12 +31,40 @@ const item = ({ name, payload, priority, delay, attempts, backoff, timeout }) =>
   },
 })
 
+// What tells whether a job has ended. It is made for the first call.
+let events
+const listening = async () => {
+  if (events) return
+  events = new QueueEvents({ url: process.env.EXYRON_REDIS_URL, queue, prefix: process.argv[2] })
+  await events.start()
+}
+
+const answer = async newJob => {
+  const { name, payload, opts } = item(newJob)
+  const id = await q.enqueue(name, payload, opts)
+  try {
+    return { id, status: 'completed', result: await events.waitUntilFinished(id, 25_000) }
+  } catch (error) {
+    let reason
+    try { reason = JSON.parse(error.message).message } catch { throw error } // Only a stored error is JSON.
+    return { id, status: 'dead', error: reason }
+  }
+}
+
 const commands = {
   async add({ jobs }) {
     const items = jobs.map(item)
     if (items.length > 1) return { ids: await q.enqueueBulk(items) }
     const [{ name, payload, opts }] = items
     return { ids: [await q.enqueue(name, payload, opts)] }
+  },
+
+  async call({ jobs, inRow }) {
+    await listening()
+    if (!inRow) return { jobs: await Promise.all(jobs.map(answer)) }
+    const answers = []
+    for (const job of jobs) answers.push(await answer(job))
+    return { jobs: answers }
   },
 
   async read({ ids }) {
@@ -56,9 +84,10 @@ const commands = {
       if (fail) throw new Error(fail)
       if (hang) await new Promise(() => {})
       if (wait) await sleep(wait)
+      if (name === 'doomed') throw new Error(payload)
       return name === 'silent' ? undefined : payload
     }
-    for (const name of ['echo', 'typed', 'silent']) q.handle(name, handler)
+    for (const name of ['echo', 'typed', 'silent', 'doomed']) q.handle(name, handler)
     q.startWorker(queue, { concurrency: slots })
   },
 
@@ -78,6 +107,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }
 
+await events?.stop()
 const { errors, timedOut, stranded } = await q.stop({ timeout: 5000 })
 if (errors.length + timedOut + stranded > 0) console.error('the program did not stop cleanly', { errors, timedOut, stranded })
 process.exit(errors.length + timedOut + stranded > 0 ? 1 : 0)

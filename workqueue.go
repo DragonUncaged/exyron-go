@@ -22,6 +22,7 @@ var errGoexit = errors.New("the handler ended its goroutine with runtime.Goexit,
 type workQueue struct {
 	session *session
 	name    string
+	values  context.Context // the parent of the handlers' contexts, which tells them the queue
 	slots   int
 	ready   chan *attempt // claimed jobs, for the goroutines of the slots
 	look    chan struct{} // tells claimJobs to look again
@@ -62,9 +63,10 @@ type attempt struct {
 func newWorkQueue(s *session, name string, slots int) *workQueue {
 	return &workQueue{
 		session: s, name: name, slots: slots,
-		ready: make(chan *attempt, slots),
-		look:  make(chan struct{}, 1),
-		held:  map[string]*attempt{},
+		values: context.WithValue(s.values, queueKey{}, name),
+		ready:  make(chan *attempt, slots),
+		look:   make(chan struct{}, 1),
+		held:   map[string]*attempt{},
 	}
 }
 
@@ -299,7 +301,7 @@ func (q *workQueue) run(a *attempt, leftBehind func()) {
 		}
 		return
 	}
-	ctx, cancel := context.WithCancelCause(q.session.values)
+	ctx, cancel := context.WithCancelCause(q.values)
 	defer cancel(nil)
 	if a.timeout != 0 {
 		var stop context.CancelFunc

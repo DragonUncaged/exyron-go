@@ -251,3 +251,20 @@ type Waiter interface {
 	// error of the context. A job that was taken by then is returned, without an error.
 	ClaimWait(ctx context.Context, queue string, limit int) ([]Claim, error)
 }
+
+// JobWaiter is for a [Storage] that can wait for a job to end. [Task.Call] and [Task.Await] use it. With
+// any other store, each of them reads its job once a second. Find out with a type assertion whether
+// a store has it.
+type JobWaiter interface {
+	// JobWait is like Job, but returns the job only once it has ended, see [Status.Ended]. It returns
+	// at once if that is so already. How soon it sees the end depends on the store, but it takes no
+	// more than a few seconds.
+	//
+	// It returns an [ErrJobNotFound] if there is no such job, also if the job goes away while it
+	// waits. While the store cannot be reached, it goes on trying. It waits until the context is over,
+	// and then returns the error of the context.
+	//
+	// Thousands of calls can wait at the same time. They should not cost the store a question each,
+	// again and again.
+	JobWait(ctx context.Context, id string) (*Job, error)
+}

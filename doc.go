@@ -4,7 +4,8 @@
 // What exists is
 //
 //   - [Task], which binds the name of a job to the types of its input and its result, and to
-//     options such as [Delay] and [MaxAttempts];
+//     options such as [Delay] and [MaxAttempts]. Its method Call adds a job and waits for the
+//     result, and Await waits for a job that was added before;
 //   - [Client], which adds jobs, reads them and pauses queues, with an [EnqueueMiddleware] around
 //     adding;
 //   - [Worker], which takes jobs from a store, runs a handler for each and stores the outcome.
@@ -14,7 +15,7 @@
 //   - the job itself: [Job], with the rules for what may be added ([Job.Validate] and
 //     [CheckQueue]);
 //   - [Storage], which says what a store of jobs has to do, with the optional parts
-//     [Pauser] and [Waiter];
+//     [Pauser], [Waiter] and [JobWaiter];
 //   - the package memstore, a store in memory for tests;
 //   - the package redisstore, a store in Redis, which is a module of its own;
 //   - the package storagetest, which checks a store of your own.
@@ -22,5 +23,5 @@
 // A job runs at least once, and in some cases more than once. [Worker] says when, and what a
 // handler has to do about it.
 //
-// There is no way yet to add a job and wait for its result, and no store for PostgreSQL or SQLite.
+// There is no store for PostgreSQL or SQLite yet.
 package exyron

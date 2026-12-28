@@ -36,6 +36,10 @@ func TestInterop(t *testing.T) {
 		run("FailIn"+string(l), func(s *scene) { failed(s, l) })
 		run("PauseIn"+string(l), func(s *scene) { pausedBy(s, l) })
 	}
+	run("CallGoToGo", func(s *scene) { called(s, inGo, inGo) })
+	run("CallGoToNode", func(s *scene) { called(s, inGo, inNode) })
+	run("CallNodeToGo", func(s *scene) { called(s, inNode, inGo) })
+	run("CallsInRow", calledInRow)
 	run("IdleGo", idle)
 	run("Together", together)
 }
@@ -307,6 +311,79 @@ func idle(s *scene) {
 	worker.stop(s)
 	checkRuns(s, worker, all, payload)
 	s.check(want...)
+	s.nothingLeft()
+}
+
+// called lets one language call several jobs at once, and the other one, or the same, run them.
+func called(s *scene, from, to language) {
+	const reason = "der Drucker brennt 🔥: \"<&>\" \\"
+	var jobs []newJob
+	var want []job
+	for n := range 20 {
+		payload := json.RawMessage(fmt.Sprintf(`{"n": %d, "text": %s}`, n, text))
+		jobs = append(jobs, newJob{Name: "echo", Payload: payload})
+		want = append(want, job{Status: "completed", Result: payload})
+	}
+	doomed, err := json.Marshal(reason)
+	if err != nil {
+		s.Fatal(err)
+	}
+	jobs = append(jobs, newJob{Name: "silent", Payload: json.RawMessage(`1`)},
+		newJob{Name: "doomed", Payload: doomed, Attempts: 2, Backoff: 200})
+	want = append(want, job{Status: "completed"}, job{Status: "dead", Error: reason})
+
+	worker := s.start(to, "works")
+	// No job has ended when the caller begins to wait for it.
+	worker.work(s, behaviour{Slots: 5, Wait: 100})
+	caller := s.start(from, "calls")
+	answers := caller.ask(s, command{Do: "call", Jobs: jobs}).Jobs
+	if len(answers) != len(jobs) {
+		s.Fatalf("%s got %d answers, want %d", caller.title, len(answers), len(jobs))
+	}
+	for i, w := range want {
+		if got := answers[i]; got.Status != w.Status || got.Error != w.Error || !same(got.Result, w.Result) {
+			s.Errorf("%s called the job %s and got\n%s\nwant\n%s", caller.title, jobs[i].Payload, show(got), show(w))
+		}
+	}
+	s.check(job{ID: answers[len(answers)-1].ID, Status: "dead", Attempt: 2, Error: reason})
+	worker.stop(s)
+	if runs := len(worker.began()); runs != len(jobs)+1 { // The last one had two.
+		s.Errorf("there were %d runs of %d jobs", runs, len(jobs))
+	}
+	s.nothingLeft()
+}
+
+// calledInRow lets a Go program call one job after the other. No job has ended when it is read for
+// the first time, so that something else has to tell the program.
+func calledInRow(s *scene) {
+	const (
+		calls = 200
+		// A program that looks once a second would need about 200 seconds.
+		limit = 20 * time.Second
+	)
+	worker := s.start(inNode, "works")
+	worker.work(s, behaviour{Slots: 1, Wait: 20})
+	caller := s.start(inGo, "calls")
+	jobs := make([]newJob, calls)
+	for i := range jobs {
+		jobs[i] = newJob{Name: "echo", Payload: json.RawMessage(fmt.Sprint(i))}
+	}
+	began := time.Now()
+	answers := caller.ask(s, command{Do: "call", Jobs: jobs, InRow: true}).Jobs
+	took := time.Since(began)
+	s.Logf("%d calls took %v", calls, took)
+	if took > limit {
+		s.Errorf("%d calls took %v, want less than %v", calls, took, limit)
+	}
+	if len(answers) != calls {
+		s.Fatalf("there are %d answers, want %d", len(answers), calls)
+	}
+	for i, got := range answers {
+		if got.Status != "completed" || !same(got.Result, jobs[i].Payload) {
+			s.Errorf("call %d got %s", i, show(got))
+		}
+	}
+	worker.stop(s)
 	s.nothingLeft()
 }
 

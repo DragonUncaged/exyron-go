@@ -48,10 +48,11 @@ func (l language) other() language {
 // The commands and the lines that the programs print, see goprogram/main.go.
 
 type command struct {
-	Do   string    `json:"do"`
-	Jobs []newJob  `json:"jobs,omitempty"`
-	IDs  []string  `json:"ids,omitempty"`
-	Work behaviour `json:"work"`
+	Do    string    `json:"do"`
+	Jobs  []newJob  `json:"jobs,omitempty"`
+	InRow bool      `json:"inRow,omitempty"`
+	IDs   []string  `json:"ids,omitempty"`
+	Work  behaviour `json:"work"`
 }
 
 type newJob struct {
