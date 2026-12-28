@@ -29,6 +29,8 @@ func newPhase(parent context.Context) *phase {
 }
 
 // call makes one call of the store.
+//
+//nolint:contextcheck // The context of the call comes from the phase, which the linter cannot see.
 func (p *phase) call(f func(context.Context) error) error {
 	p.mu.Lock()
 	var c *callContext

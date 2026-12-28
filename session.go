@@ -62,18 +62,21 @@ type session struct {
 }
 
 func newSession(ctx context.Context, w *Worker) *session {
+	values := context.WithoutCancel(ctx)
 	s := &session{
 		store:    w.store,
 		handlers: w.handlers,
 		onEvent:  w.config.OnEvent,
-		values:   context.WithoutCancel(ctx),
+		values:   values,
+		asking:   newPhase(values),
+		claims:   newPhase(values),
+		calls:    newPhase(values),
 		broken:   make(chan struct{}),
 		changed:  make(chan struct{}, 1),
 	}
 	s.pauser, _ = w.store.(Pauser)
 	s.waiter, _ = w.store.(Waiter)
 	s.chainer, _ = w.store.(CompleteClaimer)
-	s.asking, s.claims, s.calls = newPhase(s.values), newPhase(s.values), newPhase(s.values)
 	for _, name := range w.config.queueNames() {
 		s.queues = append(s.queues, newWorkQueue(s, name, w.config.Queues[name]))
 	}
