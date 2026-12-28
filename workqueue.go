@@ -147,13 +147,13 @@ func (q *workQueue) claimJobs() {
 func (q *workQueue) claimSome(limit int) (name string, claims []Claim, err error) {
 	s := q.session
 	if s.waiter == nil {
-		err = s.call(s.claims, func(ctx context.Context) error {
+		err = s.claims.call(func(ctx context.Context) error {
 			claims, err = s.store.Claim(ctx, q.name, limit)
 			return err
 		})
 		return "Claim", claims, err
 	}
-	err = s.call(s.asking, func(ctx context.Context) error {
+	err = s.asking.call(func(ctx context.Context) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		q.mu.Lock()
