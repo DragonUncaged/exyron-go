@@ -182,7 +182,7 @@ func (s *Store) lookOnce(ctx context.Context, queues []string) (more bool) {
 	if s.usable(ctx) != nil {
 		return false
 	}
-	keys := []string{s.scheduled(), s.jobPrefix(), s.prefix, s.paused()}
+	keys := []string{s.names.scheduled, s.names.jobPrefix, s.names.prefix, s.names.paused}
 	const asked = "" // The script can also tell whether a queue is paused.
 	args := append([]string{strconv.Itoa(lookLimit), asked}, queues...)
 	reply, err := s.ask(ctx, s.run(ctx, s.scripts.lookForJobs, keys, args)).ToArray()
@@ -226,9 +226,10 @@ func (s *Store) await(ctx context.Context, w *wait) (claims []exyron.Claim, vain
 // pop waits until Redis has moved the id of a job to the processing list, and returns it, or an
 // empty text if there was none until w ended. The caller must have the turn, and pop gives it up.
 func (s *Store) pop(ctx context.Context, w *wait) (string, error) {
+	q := s.names.of(w.queue)
 	answer := make(chan rueidis.RedisResult, 1)
 	if !s.spawn(func() {
-		reply := s.line.pop(context.WithoutCancel(ctx), s.ready(w.queue), s.processing(w.queue), w.ended)
+		reply := s.line.pop(context.WithoutCancel(ctx), q.ready, q.processing, w.ended)
 		<-s.line.turn
 		answer <- reply
 	}) {
@@ -280,8 +281,9 @@ func (s *Store) unblock(ctx context.Context) {
 // the id back meanwhile.
 func (s *Store) activate(ctx context.Context, queue, id string) ([]exyron.Claim, error) {
 	token := id + ":" + rand.Text()
+	q := s.names.of(queue)
 	call := s.run(ctx, s.scripts.activateJob, []string{
-		s.active(queue), s.jobPrefix(), s.paused(), s.processing(queue), s.priority(queue), s.seq(queue),
+		q.active, s.names.jobPrefix, s.names.paused, q.processing, q.priority, q.seq,
 	}, []string{token, timeText(), id, queue})
 	reply := s.ask(ctx, call)
 	resent := hasNoAnswer(reply)

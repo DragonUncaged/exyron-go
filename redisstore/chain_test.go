@@ -124,8 +124,8 @@ func TestNextJobOfAnotherType(t *testing.T) {
 	store := a.open("")
 	job := a.add(store)
 	claim := a.claim(store)
-	a.do("SET", store.jobKey("broken"), "no hash")
-	a.do("RPUSH", store.ready("work"), "broken")
+	a.do("SET", store.names.job("broken"), "no hash")
+	a.do("RPUSH", store.names.of("work").ready, "broken")
 	next, err := store.CompleteAndClaim(t.Context(), claim, json.RawMessage("7"), "work")
 	if a.ok(err); next != nil {
 		t.Errorf("CompleteAndClaim returned the job %q", next.Job.ID)
@@ -142,8 +142,8 @@ func TestRefusedCompletion(t *testing.T) {
 	other := newJob()
 	other.Queue = "other"
 	a.ok(store.Enqueue(t.Context(), other))
-	a.do("DEL", store.active("work"))
-	a.do("SET", store.active("work"), "no sorted set")
+	a.do("DEL", store.names.of("work").active)
+	a.do("SET", store.names.of("work").active, "no sorted set")
 	next, err := store.CompleteAndClaim(t.Context(), claim, nil, "other")
 	if err == nil || next != nil {
 		t.Errorf("CompleteAndClaim returned %v and the error %v", next, err)

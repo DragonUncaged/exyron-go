@@ -28,7 +28,7 @@ type spoiled struct {
 
 func (s spoiled) Spoil(ctx context.Context, id string) error {
 	redis := s.area.redis
-	return redis.Do(ctx, redis.B().Hset().Key(s.jobKey(id)).FieldValue().FieldValue("payload", "{broken").Build()).Error()
+	return redis.Do(ctx, redis.B().Hset().Key(s.names.job(id)).FieldValue().FieldValue("payload", "{broken").Build()).Error()
 }
 
 func TestStorage(t *testing.T) {
@@ -119,7 +119,7 @@ func TestTakenIDAmongMany(t *testing.T) {
 		jobs = append(jobs, job)
 	}
 	a.is(store.Enqueue(t.Context(), jobs...), exyron.ErrJobExists)
-	n, err := a.do("ZCARD", store.scheduled()).ToInt64()
+	n, err := a.do("ZCARD", store.names.scheduled).ToInt64()
 	if a.ok(err); n != groupSize+1 {
 		t.Errorf("%d jobs are scheduled, want %d", n, groupSize+1)
 	}
@@ -208,7 +208,7 @@ func TestJobsStoredByNode(t *testing.T) {
 			store := a.open("")
 			hash := c.Stored.Redis
 			id, queue := hash["id"], hash["queue"]
-			command := []string{"HSET", store.jobKey(id)}
+			command := []string{"HSET", store.names.job(id)}
 			for name, value := range hash {
 				command = append(command, name, value)
 			}
@@ -222,7 +222,7 @@ func TestJobsStoredByNode(t *testing.T) {
 				return
 			}
 
-			a.do("ZADD", store.priority(queue), "0", hash["_arrival"]+":"+id)
+			a.do("ZADD", store.names.of(queue).priority, "0", hash["_arrival"]+":"+id)
 			claims, err := store.Claim(t.Context(), queue, 1)
 			if a.ok(err); len(claims) != 1 {
 				t.Fatalf("Claim returned %d jobs", len(claims))
@@ -248,7 +248,7 @@ func TestUnreadableJob(t *testing.T) {
 	a := newArea(t)
 	store := a.open("")
 	job := a.add(store)
-	a.do("HDEL", store.jobKey(job.ID), "payload")
+	a.do("HDEL", store.names.job(job.ID), "payload")
 	if claims, err := store.Claim(t.Context(), "work", 1); err != nil || len(claims) > 0 {
 		t.Fatalf("Claim returned %v, %v", claims, err)
 	}

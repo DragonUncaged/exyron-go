@@ -83,7 +83,7 @@ func (a area) blocked(want int) {
 // parked returns how many ids Redis has popped that nobody has claimed yet.
 func (a area) parked(store *Store) int64 {
 	a.Helper()
-	n, err := a.do("LLEN", store.processing("work")).ToInt64()
+	n, err := a.do("LLEN", store.names.of("work").processing).ToInt64()
 	a.ok(err)
 	return n
 }

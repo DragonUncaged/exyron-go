@@ -42,7 +42,7 @@ type Store struct {
 	client   rueidis.Client
 	password string // must not show up in an error
 	scripts  scripts
-	prefix   string          // of all keys
+	names    *names          // of the keys
 	life     context.Context // of the connections, and of the goroutines that go on between calls
 	end      func()          // ends life
 	listed   sync.Map        // names of queues that a call of scheduleJob has registered
@@ -113,7 +113,7 @@ func Open(ctx context.Context, url string, options ...Option) (*Store, error) {
 		return nil, fmt.Errorf("redisstore: %w", err)
 	}
 	s := &Store{
-		client: client, password: driver.Password, scripts: scripts, prefix: config.prefix + ":",
+		client: client, password: driver.Password, scripts: scripts, names: newNames(config.prefix + ":"),
 		life: life, end: end, gate: gate, line: newLine(driver), waits: map[*wait]struct{}{},
 		ends: ends{driver: driver, every: config.endsEvery, jobs: map[string]*awaited{}},
 	}
@@ -212,25 +212,18 @@ func (s *Store) open(ctx context.Context) error {
 // usable is like open, for the calls that also need the right version of the format. Those that
 // end a claim or confirm it do not.
 func (s *Store) usable(ctx context.Context) error {
-	if err := s.open(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.mismatch
+	return s.refusal()
 }
 
-// The names of the keys, see "Redis keys" in spec/FORMAT.md.
-
-func (s *Store) jobPrefix() string              { return s.prefix + "job:" }
-func (s *Store) jobKey(id string) string        { return s.jobPrefix() + id }
-func (s *Store) ready(queue string) string      { return s.prefix + queue + ":ready" }
-func (s *Store) priority(queue string) string   { return s.prefix + queue + ":priority" }
-func (s *Store) seq(queue string) string        { return s.prefix + queue + ":seq" }
-func (s *Store) active(queue string) string     { return s.prefix + queue + ":active" }
-func (s *Store) processing(queue string) string { return s.prefix + queue + ":processing" }
-func (s *Store) scheduled() string              { return s.prefix + "scheduled" }
-func (s *Store) scheduledSeq() string           { return s.prefix + "scheduled-seq" }
-func (s *Store) queues() string                 { return s.prefix + "queues" }
-func (s *Store) paused() string                 { return s.prefix + "paused" }
-func (s *Store) formatMarker() string           { return s.prefix + "format" }
+// refusal returns why no call that needs the right version can be made, whatever its context.
+func (s *Store) refusal() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return exyron.ErrStoreClosed
+	}
+	return s.mismatch
+}

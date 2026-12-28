@@ -101,6 +101,7 @@ func pack(job *exyron.Job) (string, error) {
 	}
 
 	var text bytes.Buffer
+	text.Grow(256) // enough for most jobs
 	encoder := json.NewEncoder(&text)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(ext); err != nil {

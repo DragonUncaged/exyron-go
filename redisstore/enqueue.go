@@ -54,14 +54,20 @@ func (s *Store) Enqueue(ctx context.Context, jobs ...*exyron.Job) error {
 
 // batches checks all jobs and distributes them. The jobs of a queue keep their order.
 func (s *Store) batches(jobs []*exyron.Job) ([]*batch, error) {
+	now := time.Now()
+	if len(jobs) == 1 { // There is nothing to distribute.
+		fields, runAt, err := encode(jobs[0], now)
+		if err != nil {
+			return nil, err
+		}
+		return []*batch{s.batch(jobs[0], runAt, now, fields)}, nil
+	}
 	var list []*batch
 	growing := map[string]*batch{} // by queue
 	ids := make(map[string]bool, len(jobs))
-	now := time.Now()
 	twice := ""
 	for _, job := range jobs {
-		runAt := roundUp(job.RunAt)
-		fields, err := encode(job, runAt, now)
+		fields, runAt, err := encode(job, now)
 		if err != nil {
 			return nil, err
 		}
@@ -69,21 +75,16 @@ func (s *Store) batches(jobs []*exyron.Job) ([]*batch, error) {
 			twice = job.ID
 		}
 		ids[job.ID] = true
-		if !runAt.IsZero() {
-			list = append(list, s.timed(job, runAt, now, fields))
-			delete(growing, job.Queue)
+		if b := growing[job.Queue]; b != nil && runAt.IsZero() && len(b.jobs) < batchSize {
+			b.append(job, fields)
 			continue
 		}
-		b := growing[job.Queue]
-		if b == nil || len(b.jobs) == batchSize {
-			b = s.untimed(job.Queue, fields)
+		b := s.batch(job, runAt, now, fields)
+		list = append(list, b)
+		if runAt.IsZero() {
 			growing[job.Queue] = b
-			list = append(list, b)
-		}
-		b.jobs = append(b.jobs, job)
-		b.args = append(b.args, job.ID, valueOf(fields, "priority"))
-		for i := 1; i < len(fields); i += 2 {
-			b.args = append(b.args, fields[i])
+		} else {
+			delete(growing, job.Queue)
 		}
 	}
 	if twice != "" {
@@ -92,23 +93,24 @@ func (s *Store) batches(jobs []*exyron.Job) ([]*batch, error) {
 	return list, nil
 }
 
-// encode returns the stored form of a job with the status that it gets.
-func encode(job *exyron.Job, runAt, now time.Time) ([]string, error) {
+// encode returns the stored form of a job with the status that it gets, and its RunAt as it is stored.
+func encode(job *exyron.Job, now time.Time) (fields []string, runAt time.Time, err error) {
+	runAt = roundUp(job.RunAt)
 	if !runAt.Equal(job.RunAt) {
 		rounded := *job
 		rounded.RunAt = runAt
 		job = &rounded
 	}
-	fields, err := format.Encode(job) // It also checks the job, with the Status that was given.
+	fields, err = format.Encode(job) // It also checks the job, with the Status that was given.
 	if err != nil {
-		return nil, err
+		return nil, runAt, err
 	}
 	status := exyron.StatusPending
 	if runAt.After(now) {
 		status = exyron.StatusScheduled
 	}
 	fields[indexOf(fields, "status")] = string(status)
-	return fields, nil
+	return fields, runAt, nil
 }
 
 // roundUp returns t in whole milliseconds, so that no job is due before its RunAt.
@@ -131,17 +133,39 @@ func indexOf(fields []string, name string) int {
 
 func valueOf(fields []string, name string) string { return fields[indexOf(fields, name)] }
 
-// untimed returns a batch for the jobs of a queue, without any. All jobs have the same fields.
-func (s *Store) untimed(queue string, fields []string) *batch {
-	args := []string{strconv.Itoa(len(fields) / 2)}
+// batch returns a new batch with one job.
+func (s *Store) batch(job *exyron.Job, runAt, now time.Time, fields []string) *batch {
+	if runAt.IsZero() {
+		return s.untimed(job, fields)
+	}
+	return s.timed(job, runAt, now, fields)
+}
+
+// untimed returns a batch to which more jobs of the queue can be appended. All jobs have the same
+// fields.
+func (s *Store) untimed(job *exyron.Job, fields []string) *batch {
+	// Room for one job: the number of the fields, their names, and what append adds.
+	args := make([]string, 0, 1+len(fields)/2+2+len(fields)/2)
+	args = append(args, strconv.Itoa(len(fields)/2))
 	for i := 0; i < len(fields); i += 2 {
 		args = append(args, fields[i])
 	}
-	return &batch{
+	b := &batch{
 		script: s.scripts.enqueueJobs,
-		keys:   []string{s.jobPrefix(), s.seq(queue), s.ready(queue), s.priority(queue), s.queues()},
+		keys:   s.names.of(job.Queue).enqueueJobs,
 		args:   args,
-		queue:  queue,
+		queue:  job.Queue,
+	}
+	b.append(job, fields)
+	return b
+}
+
+// append adds a job to a batch of untimed.
+func (b *batch) append(job *exyron.Job, fields []string) {
+	b.jobs = append(b.jobs, job)
+	b.args = append(b.args, job.ID, valueOf(fields, "priority"))
+	for i := 1; i < len(fields); i += 2 {
+		b.args = append(b.args, fields[i])
 	}
 }
 
@@ -156,11 +180,12 @@ func (s *Store) timed(job *exyron.Job, runAt, now time.Time, fields []string) *b
 	if _, listed := s.listed.Load(queue); listed {
 		queue = ""
 	}
+	q := s.names.of(job.Queue)
 	return &batch{
 		script: s.scripts.scheduleJob,
 		keys: []string{
-			s.jobKey(job.ID), s.scheduled(), s.scheduledSeq(), s.queues(),
-			s.seq(job.Queue), s.ready(job.Queue), s.priority(job.Queue),
+			s.names.job(job.ID), s.names.scheduled, s.names.scheduledSeq, s.names.queues,
+			q.seq, q.ready, q.priority,
 		},
 		args:  append([]string{strconv.FormatInt(runAt.UnixMilli(), 10), job.ID, queue, priority}, fields...),
 		queue: job.Queue,

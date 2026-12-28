@@ -15,14 +15,14 @@ func (s *Store) Pause(ctx context.Context, queue string) (bool, error) {
 		return false, err
 	}
 	return s.setPaused(ctx, func() rueidis.Completed {
-		return s.client.B().Sadd().Key(s.paused()).Member(queue).Build()
+		return s.client.B().Sadd().Key(s.names.paused).Member(queue).Build()
 	})
 }
 
 // Resume implements [exyron.Pauser].
 func (s *Store) Resume(ctx context.Context, queue string) (bool, error) {
 	return s.setPaused(ctx, func() rueidis.Completed {
-		return s.client.B().Srem().Key(s.paused()).Member(queue).Build()
+		return s.client.B().Srem().Key(s.names.paused).Member(queue).Build()
 	})
 }
 
@@ -45,7 +45,7 @@ func (s *Store) Paused(ctx context.Context, queue string) (bool, error) {
 		return false, err
 	}
 	n, err := s.askAgain(ctx, func() rueidis.RedisResult {
-		return s.client.Do(ctx, s.client.B().Sismember().Key(s.paused()).Member(queue).Build())
+		return s.client.Do(ctx, s.client.B().Sismember().Key(s.names.paused).Member(queue).Build())
 	}).ToInt64()
 	if err != nil {
 		return false, fmt.Errorf("redisstore: paused: %w", err)

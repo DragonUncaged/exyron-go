@@ -53,7 +53,7 @@ func (s *Store) checkFormat(ctx context.Context) error {
 	}
 	marker := fmt.Sprintf(`{"major":%d,"minor":%d}`, spec.Major, spec.Minor)
 	err = s.askAgain(ctx, func() rueidis.RedisResult {
-		return s.client.Do(ctx, s.client.B().Set().Key(s.formatMarker()).Value(marker).Nx().Build())
+		return s.client.Do(ctx, s.client.B().Set().Key(s.names.formatMarker).Value(marker).Nx().Build())
 	}).Error()
 	if err != nil && !rueidis.IsRedisNil(err) {
 		return fmt.Errorf("write the format marker: %w", err)
@@ -66,7 +66,7 @@ func (s *Store) checkFormat(ctx context.Context) error {
 // readFormat reads the marker and judges it. It reports whether there is none.
 func (s *Store) readFormat(ctx context.Context) (missing bool, err error) {
 	marker, err := s.askAgain(ctx, func() rueidis.RedisResult {
-		return s.client.Do(ctx, s.client.B().Get().Key(s.formatMarker()).Build())
+		return s.client.Do(ctx, s.client.B().Get().Key(s.names.formatMarker).Build())
 	}).ToString()
 	refusal, refused := rueidis.IsRedisErr(err)
 	switch {

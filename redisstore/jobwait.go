@@ -147,7 +147,7 @@ func (s *Store) watchFor(w *awaited, queue string) {
 
 func (s *Store) newWatch() *watch {
 	w := &watch{
-		events: newEvents(s.life, s.ends.driver, s.prefix),
+		events: newEvents(s.life, s.ends.driver, s.names.prefix),
 		now:    make(chan struct{}, 1),
 		recent: map[string]bool{},
 	}
@@ -217,7 +217,7 @@ func (s *Store) lookAtEnds(ctx context.Context) {
 		replies := s.askAll(ctx, len(part), func() []rueidis.RedisResult {
 			commands := make([]rueidis.Completed, len(part))
 			for i, id := range part {
-				commands[i] = s.client.B().Hget().Key(s.jobKey(id)).Field("status").Build()
+				commands[i] = s.client.B().Hget().Key(s.names.job(id)).Field("status").Build()
 			}
 			return s.client.DoMulti(ctx, commands...)
 		})
