@@ -25,9 +25,10 @@ const (
 func main() {
 	results := flag.String("results", "", "folder for table.md and results.json")
 	profiles := flag.String("profiles", "", "folder for profiles of the Go version, which are taken instead of measuring")
+	apart := flag.Bool("separate", false, "stop unless Redis has cores that this program and the workers may not use")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	err := run(ctx, *results, *profiles)
+	err := run(ctx, *results, *profiles, *apart)
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bench:", err)
@@ -35,7 +36,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, results, profiles string) (err error) {
+func run(ctx context.Context, results, profiles string, apart bool) (err error) {
 	if (results == "") == (profiles == "") {
 		return errors.New("give either -results or -profiles, with a folder")
 	}
@@ -48,6 +49,10 @@ func run(ctx context.Context, results, profiles string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, b.close()) }()
+	fmt.Println(b.machine.cores())
+	if apart && !b.machine.apart() {
+		return errors.New("-separate asks for cores that Redis has for itself, and it has none")
+	}
 	if profiles != "" {
 		return b.profile(ctx, folder)
 	}
@@ -105,7 +110,7 @@ const (
 func (v version) processes(slots int) []int {
 	n := 1
 	if v == inNodes {
-		n = min(runtime.NumCPU(), slots)
+		n = min(runtime.NumCPU(), slots) // the cores that this program may use, and so its workers
 	}
 	return share(slots, n)
 }

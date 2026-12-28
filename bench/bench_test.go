@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -144,6 +145,14 @@ func TestReadProcess(t *testing.T) {
 		t.Errorf("these numbers do not fit together: %+v", after)
 	}
 
+	status, err := g.members[0].read("status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cores, err := coreList(valueOf(status, coresAllowed)); err != nil || len(cores) != runtime.NumCPU() {
+		t.Errorf("the cores of this process are %v, with the error %v, and Go counts %d", cores, err, runtime.NumCPU())
+	}
+
 	for end := time.Now().Add(10 * time.Second); ; {
 		spent, err := g.processorTime()
 		if err != nil {
@@ -155,6 +164,53 @@ func TestReadProcess(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatal("the processor time stays at 0")
 		}
+	}
+}
+
+func TestCores(t *testing.T) {
+	for text, want := range map[string][]int{
+		"0":       {0},
+		"0-2":     {0, 1, 2},
+		"3,0-1":   {0, 1, 3},
+		"1,3,5-6": {1, 3, 5, 6},
+	} {
+		got, err := coreList(text)
+		if err != nil || !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
+			t.Errorf("coreList(%q) returned %v and %v, want %v", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"", "a", "2-1", "1-", "-1", "0,,1", "0-99999999"} {
+		if got, err := coreList(text); err == nil {
+			t.Errorf("coreList(%q) returned %v and no error", text, got)
+		}
+	}
+
+	for _, c := range []struct {
+		ours, theirs string
+		apart        bool
+		want         string
+	}{
+		{"0-2", "3", true, "4 cores, of which the workers and this program may use 3 (0-2), and Redis has others for itself (3)"},
+		{"0-3", "0-3", false, "4 cores, of which the workers and this program may use 4 (0-3), which Redis shares with them (0-3)"},
+		{"0-2", "2-3", false, "4 cores, of which the workers and this program may use 3 (0-2), which Redis shares with them (2-3)"},
+		{"0-3", "", false, "4 cores, of which the workers and this program may use 4 (0-3); Redis is not a process of this machine"},
+	} {
+		ours, err := coreList(c.ours)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := Machine{Cores: 4, OurCores: c.ours, WorkerCores: len(ours), RedisCores: c.theirs}
+		if got := m.apart(); got != c.apart {
+			t.Errorf("with the cores %q and %q for Redis, apart is %v", c.ours, c.theirs, got)
+		}
+		if got := m.cores(); got != c.want {
+			t.Errorf("the cores %q and %q for Redis are described as %q, want %q", c.ours, c.theirs, got, c.want)
+		}
+	}
+
+	const processors = "processor\t: 0\nmodel name\t: Some Processor\n\nprocessor\t: 1\nmodel name\t: Some Processor\n"
+	if got := countOf(processors, "processor"); got != 2 {
+		t.Errorf("countOf found %d processors, want 2", got)
 	}
 }
 
@@ -189,7 +245,7 @@ func TestJudges(t *testing.T) {
 		{"below Node", atLeastNode(nil, []float64{0.9, 0.95, 0.99}, 4), "missed"},
 		{"slower to start", atMostNode(nil, []float64{1.1, 1.2, 1.3}, 4), "missed"},
 		{"sooner to start", atMostNode(nil, []float64{0.7, 0.8, 1.3}, 4), "met"},
-		{"too few cores", threeTimes(nil, []float64{3.5}, 4), "cannot be answered with 4 cores"},
+		{"too few cores", threeTimes(nil, []float64{3.5}, 4), "cannot be answered with 4 cores for the workers"},
 		{"three times", threeTimes(nil, []float64{3.5}, 8), "met"},
 		{"not three times", threeTimes(nil, []float64{2.9}, 8), "missed"},
 		{"small", smallMemory([]float64{19}, []float64{0.3}, 4), "met"},
@@ -206,7 +262,7 @@ func TestJudges(t *testing.T) {
 
 // complete returns results in which nothing is missing.
 func complete() Results {
-	r := Results{Machine: Machine{Cores: 4}}
+	r := Results{Machine: Machine{Cores: 4, OurCores: "0-2", WorkerCores: 3, RedisCores: "3"}}
 	for i := range rounds {
 		round := Round{Load: "0.50 0.40 0.30 1/200 4242"}
 		for _, m := range measures() {
@@ -235,7 +291,8 @@ func TestTable(t *testing.T) {
 		"| The same, completed with the claim of the next job | 35.0 (35.0 to 35.0) |  |  |  |  |",
 		"| Measure | Version | Worker | Redis | Inside the scripts | Calls |",
 		"| hash at 10 | Node, a process for each core | 20.0 (20.0 to 20.0) | 10.0 (10.0 to 10.0) | 6.0 (6.0 to 6.0) | 1.00 (1.00 to 1.00) |",
-		"cannot be answered with 4 cores",
+		"| cannot be answered with 3 cores for the workers |",
+		"- 4 cores, of which the workers and this program may use 3 (0-2), and Redis has others for itself (3)\n",
 	} {
 		if !strings.Contains(table, want) {
 			t.Errorf("the table lacks %q:\n%s", want, table)

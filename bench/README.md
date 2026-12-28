@@ -6,10 +6,11 @@ This program measures the Go version of Exyron against the [Node version](https:
 
 One Go program adds the jobs, starts a worker of either version as a process of its own, and watches it from outside. `goworker` and `nodeworker` are the two workers. They change no setting: each has what a user gets by default, and Node runs with `NODE_ENV=production`.
 
+- **Cores.** Redis runs its scripts on one core, and it gets slower when the cores beside it are busy. So on GitHub Redis has one core for itself, and the measuring program and the workers of both versions have the others: 3 of 4. Otherwise a version that uses more cores would slow Redis down more, and pay for it wherever Redis is the limit. The program prints who may use which cores, and with `-separate` it stops unless Redis has its own.
 - **Five rounds.** In each one every measurement is taken once with each version, one after the other, and another version goes first in the next round. The table has the median, the lowest and the highest.
 - **Jobs a second.** All jobs are in the queue before a worker starts, added by the same program for both. The first fifth or so is a warm-up and is not counted. Each script that ends a job adds an entry to a stream in Redis, whichever version runs it, and the program reads how many there were. So neither worker does anything for the measurement.
 - **The two handlers.** One does nothing and returns nothing. The other hashes a block of 1,048,576 bytes with SHA-256 and returns the hash, which is stored as the result. The block is made once when the worker starts and is not in the job.
-- **Node on several cores.** A Node process computes on one core. So the hashing handler also runs with as many Node processes as there are cores, up to 10, with the 10 slots shared between them and their memory added up.
+- **Node on several cores.** A Node process computes on one core. So the hashing handler also runs with as many Node processes as the workers have cores, up to 10, with the 10 slots shared between them and their memory added up.
 - **Memory.** It is what Linux counts as resident for the process, in `/proc`, and 1 MB is 1,000,000 bytes. "Waiting" is read 5 seconds after a worker with 100 slots has started on an empty queue. "Highest" is the highest value up to the end of the run, `VmHWM`. Where several processes are added up, the parts of the program file that they share are counted for each of them; `results.json` also has the value with those divided.
 - **From adding to start.** The program adds 500 jobs a second, one by one, to a queue whose worker waits with 10 slots. The time runs from just before the call that adds the job to the first line of the handler. Both read the same clock of the system, `CLOCK_MONOTONIC`. The first 1,000 jobs are a warm-up, and 3,000 are counted.
 - **Allocations.** They are counted for `redisstore` alone: one job is added, one is claimed, one is completed, each in a call of its own. A second line counts a job that is added, and then completed in the same call that claims the next one, as a worker does it. Making the job is not part of either.
@@ -23,7 +24,7 @@ The Node worker fetches jobs ahead: up to twice as many as it has slots, and at 
 
 ## Results
 
-These are the numbers of [this run](https://github.com/DragonUncaged/exyron-go/actions/runs/52298652365) on a machine of GitHub, which it shares with others:
+These are the numbers of [this run](https://github.com/DragonUncaged/exyron-go/actions/runs/52298652365) on a machine of GitHub, which it shares with others. In that run Redis and the workers still shared all 4 cores.
 
 - 28 December 2026, 12:51 UTC. Intel Xeon Platinum 8573C, 4 cores, Linux 7.0.0.
 - Go 1.27.5, Node 24.22.3, Redis 8.12.2.
@@ -99,5 +100,7 @@ EXYRON_REDIS_URL=redis://127.0.0.1:6390 EXYRON_NODE_PROJECT=<path to the Node pr
 ```
 
 The folder gets `table.md`, and `results.json` with every single value. With `-profiles` instead of `-results`, it writes profiles of the Go version and measures nothing.
+
+To give Redis a core of its own on a machine with 4, start it with `taskset --cpu-list 3` in front, and the program with `taskset --cpu-list 0-2` in front and `-separate` behind `go run .`.
 
 `.github/workflows/bench.yml` does the same on GitHub. It can be started by hand, and runs for a pull request that changes this folder.

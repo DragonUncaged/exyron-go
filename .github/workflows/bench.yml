@@ -56,23 +56,38 @@ jobs:
           corepack pnpm --filter exyron-monorepo --filter @exyron/core --filter @exyron/backend-redis install --frozen-lockfile
           corepack pnpm --filter @exyron/core run build
           corepack pnpm --filter @exyron/backend-redis run build
+      - name: Share out the cores
+        # Redis runs its scripts on one core, and is slower when the cores beside it are busy. So it gets
+        # the last core for itself, and all that measures or is measured gets the others.
+        run: |
+          cores=$(nproc)
+          if [ "$cores" -lt 4 ]; then
+            echo "::error::This machine has $cores cores, and the measurement needs 4: one for Redis and three for the workers."
+            exit 1
+          fi
+          echo "REDIS_CORES=$((cores - 1))" >> "$GITHUB_ENV"
+          echo "OUR_CORES=0-$((cores - 2))" >> "$GITHUB_ENV"
+          # Which of them are two threads of one core
+          lscpu --extended
       - name: Start Redis
         # On the network of the machine, without a proxy in between, and without saving to disk
         run: |
-          docker run --detach --name redis --network host "$REDIS_IMAGE" \
+          docker run --detach --name redis --network host --cpuset-cpus "$REDIS_CORES" "$REDIS_IMAGE" \
             redis-server --port 6390 --bind 127.0.0.1 --save '' --appendonly no
           timeout 30 bash -c 'until docker exec redis redis-cli -p 6390 ping; do sleep 0.5; done'
+          echo "Redis may use the cores $(docker exec redis cat /proc/1/status | grep Cpus_allowed_list | cut -f 2)"
       - name: Build the program
         run: go -C bench build -o "$RUNNER_TEMP/bench" .
       - name: Measure
         working-directory: bench
-        run: '"$RUNNER_TEMP/bench" -results "$RUNNER_TEMP/results"'
+        # A process passes its cores on to those that it starts, so the workers have the same ones.
+        run: taskset --cpu-list "$OUR_CORES" "$RUNNER_TEMP/bench" -separate -results "$RUNNER_TEMP/results"
       - name: Show the table
         run: cat "$RUNNER_TEMP/results/table.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Take profiles of the Go version
         working-directory: bench
         run: |
-          "$RUNNER_TEMP/bench" -profiles "$RUNNER_TEMP/results/profiles"
+          taskset --cpu-list "$OUR_CORES" "$RUNNER_TEMP/bench" -separate -profiles "$RUNNER_TEMP/results/profiles"
           cd "$RUNNER_TEMP/results/profiles"
           for file in *.cpu; do
             echo "::group::$file"
