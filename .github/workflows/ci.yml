@@ -99,3 +99,63 @@ jobs:
           cache-dependency-path: '**/go.mod'
       - name: Fuzz the stored form of jobs
         run: for target in FuzzDecode FuzzRoundTrip; do go test -run '^$' -fuzz "^$target\$" -fuzztime 15s ./internal/format; done
+
+  interop:
+    name: Go and Node on the ${{ matrix.redis }} Redis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two versions of the test job
+        redis: [oldest, newest]
+        include:
+          - redis: oldest
+            image: redis:6.0.6@sha256:09c33840ec47815dc0351f1eca3befe741d7105b3e95bc8fdb9a7e4985b9e1e5
+          - redis: newest
+            image: redis:8.12.2@sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71
+    services:
+      redis:
+        image: ${{ matrix.image }}
+        ports: ['6390:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 1s --health-timeout 3s --health-retries 30
+    env:
+      EXYRON_REDIS_URL: redis://localhost:6390
+      EXYRON_NODE_PROJECT: ${{ github.workspace }}/node-project
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DragonUncaged/exyron
+          ref: d33aa1868682817be7e31ad1e15314eefbd98165
+          path: node-project
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache-dependency-path: '**/go.mod'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Build the Node packages
+        working-directory: node-project
+        # Corepack takes the version of pnpm from package.json. The compiler is a package of the root.
+        run: |
+          corepack pnpm --filter exyron-monorepo --filter @exyron/core --filter @exyron/backend-redis install --frozen-lockfile
+          corepack pnpm --filter @exyron/core run build
+          corepack pnpm --filter @exyron/backend-redis run build
+      - name: Test
+        run: go -C internal/interop test -race -v -count=1 -timeout 5m ./... | tee "$RUNNER_TEMP/interop.txt"
+      - name: Check that every case ran
+        run: |
+          missing=0
+          for name in GoToGo GoToNode NodeToGo NodeToNode FailInGo FailInNode PauseInGo PauseInNode KillGo KillNode Together; do
+            if ! grep -qF -- "--- PASS: TestInterop/$name (" "$RUNNER_TEMP/interop.txt"; then
+              echo "::error::The case $name was skipped or is missing"
+              missing=1
+            fi
+          done
+          exit "$missing"
