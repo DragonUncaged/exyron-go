@@ -71,6 +71,7 @@ type Run struct {
 	// The cost of each job.
 	WorkerMicroseconds float64 `json:"workerMicroseconds,omitempty"` // processor time of all worker processes
 	RedisMicroseconds  float64 `json:"redisMicroseconds,omitempty"`  // processor time of Redis
+	ScriptMicroseconds float64 `json:"scriptMicroseconds,omitempty"` // the time of Redis inside the scripts
 	Scripts            float64 `json:"scripts,omitempty"`            // calls of a script
 
 	Memory []Memory `json:"memory,omitempty"` // of each process, at the end of the run
@@ -102,8 +103,8 @@ func (r Run) String() string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "%-14s %-5s", r.Measure, r.Version)
 	if r.JobsPerSecond > 0 {
-		fmt.Fprintf(&text, "  %.0f jobs/s in %.1f s, for each job: worker %.1f µs, Redis %.1f µs, %.2f scripts",
-			r.JobsPerSecond, r.Seconds, r.WorkerMicroseconds, r.RedisMicroseconds, r.Scripts)
+		fmt.Fprintf(&text, "  %.0f jobs/s in %.1f s, for each job: worker %.1f µs, Redis %.1f µs with %.1f µs inside %.2f scripts",
+			r.JobsPerSecond, r.Seconds, r.WorkerMicroseconds, r.RedisMicroseconds, r.ScriptMicroseconds, r.Scripts)
 	}
 	if len(r.Memory) > 0 {
 		fmt.Fprintf(&text, "  memory %.1f MB, highest %.1f MB, with shared parts divided %.1f MB",
@@ -175,6 +176,7 @@ func (b *bench) timed(ctx context.Context, m measure, v version, variables ...st
 	jobs := float64(after.ended - before.ended)
 	run.WorkerMicroseconds = float64((after.workers - before.workers).Microseconds()) / jobs
 	run.RedisMicroseconds = (after.redis - before.redis) * 1e6 / jobs
+	run.ScriptMicroseconds = float64(after.scriptTime-before.scriptTime) / jobs
 	run.Scripts = float64(after.scripts-before.scripts) / jobs
 
 	if run.Memory, err = g.memory(); err != nil {

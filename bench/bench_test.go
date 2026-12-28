@@ -161,12 +161,20 @@ func TestReadProcess(t *testing.T) {
 func TestParseUsage(t *testing.T) {
 	const info = "# CPU\r\nused_cpu_sys:1.500000\r\nused_cpu_user:2.250000\r\nused_cpu_sys_children:9.0\r\n\r\n" +
 		"# Commandstats\r\ncmdstat_get:calls=3,usec=5\r\ncmdstat_evalsha:calls=1234,usec=5678,usec_per_call=4.60\r\n"
-	seconds, scripts, err := parseUsage(info)
-	if err != nil || seconds != 3.75 || scripts != 1234 {
-		t.Errorf("parseUsage returned %v, %v and %v, want 3.75, 1234 and no error", seconds, scripts, err)
+	seconds, scripts, scriptTime, err := parseUsage(info)
+	if err != nil || seconds != 3.75 || scripts != 1234 || scriptTime != 5678 {
+		t.Errorf("parseUsage returned %v, %v, %v and %v, want 3.75, 1234, 5678 and no error", seconds, scripts, scriptTime, err)
 	}
-	if _, _, err := parseUsage("used_cpu_sys:1\r\nused_cpu_user:2\r\n"); err == nil {
-		t.Error("a missing count of scripts is no error")
+	for name, spoiled := range map[string]string{
+		"no scripts":       "used_cpu_sys:1\r\nused_cpu_user:2\r\n",
+		"no time":          strings.Replace(info, "usec=5678,", "", 1),
+		"no count":         strings.Replace(info, "calls=1234,", "", 1),
+		"a time in words":  strings.Replace(info, "usec=5678", "usec=long", 1),
+		"no time of Redis": strings.Replace(info, "used_cpu_user", "used_cpu_other", 1),
+	} {
+		if _, _, _, err := parseUsage(spoiled); err == nil {
+			t.Errorf("%s: there is no error", name)
+		}
 	}
 }
 
@@ -204,7 +212,8 @@ func complete() Results {
 		for _, m := range measures() {
 			for _, v := range inTurn(m.versions, i) {
 				round.Runs = append(round.Runs, Run{
-					Measure: m.name, Version: v, JobsPerSecond: 1000, WorkerMicroseconds: 20, RedisMicroseconds: 10, Scripts: 1,
+					Measure: m.name, Version: v, JobsPerSecond: 1000, WorkerMicroseconds: 20, RedisMicroseconds: 10,
+					ScriptMicroseconds: 6, Scripts: 1,
 					Memory: []Memory{{Resident: 10e6, Highest: 12e6}}, Median: 0.2, P99: 0.9,
 					Allocations: &Allocations{Add: 20, Claim: 10, Complete: 10, CompleteAndClaim: 15},
 				})
@@ -224,6 +233,8 @@ func TestTable(t *testing.T) {
 		"| Jobs a second, doing nothing, 1 at once | 1000 (1000 to 1000) | 1000 (1000 to 1000) | 1.00 (1.00 to 1.00) | not below Node | met |",
 		"| Allocations for each job in the store | 40.0 (40.0 to 40.0) |  |  | 45 or fewer | met |",
 		"| The same, completed with the claim of the next job | 35.0 (35.0 to 35.0) |  |  |  |  |",
+		"| Measure | Version | Worker | Redis | Inside the scripts | Calls |",
+		"| hash at 10 | Node, a process for each core | 20.0 (20.0 to 20.0) | 10.0 (10.0 to 10.0) | 6.0 (6.0 to 6.0) | 1.00 (1.00 to 1.00) |",
 		"cannot be answered with 4 cores",
 	} {
 		if !strings.Contains(table, want) {

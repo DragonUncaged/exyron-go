@@ -196,8 +196,9 @@ func (r Results) table() (string, error) {
 		fmt.Fprintf(&text, "| %s | %s | %s | %s | %s | %s |\n", w.title, show(values, w.format), other, against, target, result)
 	}
 
-	text.WriteString("\nWhat each job cost, in microseconds of processor time, and in calls of a script at Redis:\n\n" +
-		"| Measure | Version | Worker | Redis | Calls |\n|---|---|---|---|---|\n")
+	text.WriteString("\nWhat each job cost: microseconds of processor time of the worker and of Redis, how many of " +
+		"those of Redis passed inside the scripts, as Redis counts them, and calls of a script.\n\n" +
+		"| Measure | Version | Worker | Redis | Inside the scripts | Calls |\n|---|---|---|---|---|---|\n")
 	for _, m := range measures() {
 		if m.name != nothing1 && m.name != nothing10 && m.name != nothing100 && m.name != hash10 {
 			continue
@@ -210,6 +211,7 @@ func (r Results) table() (string, error) {
 			}{
 				{func(run Run) float64 { return run.WorkerMicroseconds }, "%.1f"},
 				{func(run Run) float64 { return run.RedisMicroseconds }, "%.1f"},
+				{func(run Run) float64 { return run.ScriptMicroseconds }, "%.1f"},
 				{func(run Run) float64 { return run.Scripts }, "%.2f"},
 			} {
 				values, err := r.values(m.name, v, cost.of)

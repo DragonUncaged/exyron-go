@@ -78,6 +78,8 @@ jobs:
             echo "::group::$file"
             go tool pprof -top -nodecount 45 "$file"
             go tool pprof -top -cum -nodecount 60 "$file"
+            # Who makes the contexts and the time limits, and what they cost
+            go tool pprof -peek '^context\.' "$file" || true
             echo "::endgroup::"
           done
           for file in *.heap; do
