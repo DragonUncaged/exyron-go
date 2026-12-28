@@ -40,11 +40,15 @@ var errNotNow = errors.New("the connection was lost, and calls that cannot wait 
 //     then return errNotNow, and are made again in the other way.
 //   - No direct call waits for room. They begin only below directLimit, and no other call begins while a
 //     direct one is under way.
+//
+// The other calls get their turn after the direct ones that are already under way, because no direct call
+// begins while one of them waits for that.
 type gate struct {
 	mu      sync.Mutex
 	alone   sync.Cond // direct is 0
 	direct  int       // direct calls under way
 	others  int       // calls under way that have a goroutine of their own
+	waiting int       // calls that begin when direct is 0
 	proven  bool
 	trouble uint64 // counts it, so that a call can tell whether there was any since it began
 	shut    bool   // no more direct calls
@@ -60,7 +64,7 @@ func newGate() *gate {
 func (g *gate) enter() (since uint64, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.proven || g.direct+g.others >= directLimit {
+	if !g.proven || g.waiting > 0 || g.direct+g.others >= directLimit {
 		return 0, false
 	}
 	g.direct++
@@ -82,12 +86,11 @@ func (g *gate) leave(since uint64, err error) {
 func (g *gate) around(call func() error) {
 	for err := errNotNow; errors.Is(err, errNotNow); {
 		g.mu.Lock()
-		if g.proven { // There are too many calls. The direct ones have to end first.
-			g.fail()
-		}
+		g.waiting++
 		for g.direct > 0 {
 			g.alone.Wait()
 		}
+		g.waiting--
 		g.others++
 		since := g.trouble
 		g.mu.Unlock()

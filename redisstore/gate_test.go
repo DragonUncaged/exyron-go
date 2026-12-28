@@ -8,6 +8,7 @@ import (
 	"net"
 	"runtime/metrics"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -60,6 +61,39 @@ func TestGateLimit(t *testing.T) {
 	g.mustNotEnter(t, "although there are too many")
 	g.leave(since, nil)
 	g.mustEnter(t)
+}
+
+// A call that waits for the direct ones to end gets its turn, although the answers to other calls would
+// let more direct ones begin.
+func TestGateLetsWaitingCallsBegin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGate()
+		g.around(answered)
+		since := g.mustEnter(t)
+		turns := 0
+		go g.around(func() error {
+			turns++
+			return nil
+		})
+		synctest.Wait()
+
+		g.mu.Lock()
+		g.learn(g.trouble, nil) // as if a call that waited too had been first, and had its answer
+		g.mu.Unlock()
+		if next, ok := g.enter(); ok {
+			t.Error("a call is direct while another one waits for the direct ones to end")
+			g.leave(next, nil)
+		}
+		if turns != 0 {
+			t.Error("the call began while a direct one was under way")
+		}
+		g.leave(since, nil)
+		synctest.Wait()
+		if turns != 1 {
+			t.Errorf("the call was made %d times", turns)
+		}
+		g.leave(g.mustEnter(t), nil)
+	})
 }
 
 // A new connection is not made while a direct call is under way, which would wait for it. The calls
@@ -249,6 +283,50 @@ func TestMoreCallsThanRoom(t *testing.T) {
 	l.check(t)
 	release()
 	a.read(store, job.ID)
+}
+
+// After a burst of more calls than may be direct, each of them is answered, although other callers never
+// pause.
+func TestBurstIsAnswered(t *testing.T) {
+	a := newArea(t)
+	p := newProxy(t, a.url)
+	store := a.open(p.url)
+	job := a.add(store)
+	a.read(store, job.ID)
+
+	var stop atomic.Bool
+	var steady, burst sync.WaitGroup
+	defer steady.Wait()
+	defer stop.Store(true)
+	for range 100 {
+		steady.Go(func() {
+			for !stop.Load() {
+				if _, err := store.Job(t.Context(), job.ID); err != nil {
+					t.Errorf("a steady caller: %v", err)
+					return
+				}
+			}
+		})
+	}
+	_, release := p.hold("HGETALL") // so that all calls of the burst are under way at once
+	defer burst.Wait()
+	defer release()
+	for range 3 << ringScale {
+		burst.Go(func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if _, err := store.Job(ctx, job.ID); err != nil {
+				t.Errorf("a call of the burst: %v", err)
+			}
+		})
+	}
+	until(t, "calls wait for the direct ones to end", func() bool {
+		store.gate.mu.Lock()
+		defer store.gate.mu.Unlock()
+		return store.gate.waiting > directLimit
+	})
+	release()
+	burst.Wait()
 }
 
 // Close ends calls that wait for their answers, and returns only after they have ended.
