@@ -128,7 +128,7 @@ func (q *workQueue) claimJobs() {
 			return // breakOff keeps the error, or the end of the session caused it.
 		case err != nil:
 			s.emit(StoreFailed{Call: name, Queue: q.name, Err: err})
-			if !sleep(s.asking, retry.next()) {
+			if !s.asking.sleep(retry.next()) {
 				return
 			}
 			continue

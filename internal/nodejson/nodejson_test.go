@@ -99,7 +99,7 @@ func TestAppendFromManyGoroutines(t *testing.T) {
 	var group sync.WaitGroup
 	for i := range 8 {
 		group.Go(func() {
-			value := strings.Repeat(string(rune('a'+i)), 100*(i+1))
+			value := strings.Repeat("abcdefgh"[i:i+1], 100*(i+1))
 			for range 1000 {
 				got, err := nodejson.Append(nil, value)
 				if err != nil || string(got) != `"`+value+`"` {

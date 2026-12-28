@@ -56,6 +56,9 @@ func (p *phase) call(f func(context.Context) error) error {
 	return f(c)
 }
 
+// sleep waits, and returns false if the phase ends before.
+func (p *phase) sleep(d time.Duration) bool { return sleep(p.Context, d) }
+
 // callContext is the context of a call of the store, and then of the next one, and so on until it
 // has ended. That it does like one from context.WithTimeout: with its parent, and with the same
 // errors.

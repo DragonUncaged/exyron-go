@@ -112,7 +112,7 @@ func (s *session) spawn(f func()) {
 		defer func() {
 			if !returned {
 				s.spawn(func() {
-					sleep(s.calls, time.Second)
+					s.calls.sleep(time.Second)
 					f()
 				})
 			}
@@ -197,7 +197,7 @@ func (s *session) insist(name, queue string, f func(ctx context.Context, unsure 
 		}
 		s.emit(StoreFailed{Call: name, Queue: queue, Err: err})
 		pause := retry.next()
-		if time.Until(giveUp) < pause || !sleep(s.calls, pause) {
+		if time.Until(giveUp) < pause || !s.calls.sleep(pause) {
 			return err
 		}
 	}
@@ -222,7 +222,7 @@ func (s *session) repeat(name, queue string, step func(context.Context) (time.Du
 		default:
 			retry = pauses{}
 		}
-		if !sleep(s.asking, wait) {
+		if !s.asking.sleep(wait) {
 			return
 		}
 	}
@@ -263,7 +263,7 @@ func (s *session) promoteJobs() {
 // has ended.
 func (s *session) confirmJobs() {
 	var retry pauses
-	for wait := confirmEvery; sleep(s.calls, wait); {
+	for wait := confirmEvery; s.calls.sleep(wait); {
 		began := time.Now()
 		err := s.calls.call(s.confirm)
 		switch {
