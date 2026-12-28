@@ -19,12 +19,13 @@ for (const type of ['job:completed', 'job:retry', 'job:dead', 'job:failed', 'job
   q.events.on(type, event => console.error(type, event.data))
 }
 
-const item = ({ name, payload, priority, delay, attempts, backoff }) => ({
+const item = ({ name, payload, priority, delay, attempts, backoff, timeout }) => ({
   name,
   payload,
   opts: {
     queue,
     priority,
+    timeout,
     runAt: delay ? new Date(Date.now() + delay) : undefined,
     ...(attempts && { maxRetries: attempts, backoff: 'fixed', backoffBase: backoff, backoffJitter: false }),
   },

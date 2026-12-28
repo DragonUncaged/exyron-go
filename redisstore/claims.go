@@ -42,6 +42,11 @@ func (s *Store) Claim(ctx context.Context, queue string, limit int) ([]exyron.Cl
 	if err != nil {
 		return nil, fmt.Errorf("redisstore: claim: %w", err)
 	}
+	return s.take(ctx, reply)
+}
+
+// take reads the reply of a script that claims.
+func (s *Store) take(ctx context.Context, reply []string) ([]exyron.Claim, error) {
 	decoded, err := format.DecodeClaims(reply)
 	if err != nil {
 		return nil, fmt.Errorf("redisstore: claim: %w", err)
@@ -57,7 +62,7 @@ func (s *Store) Claim(ctx context.Context, queue string, limit int) ([]exyron.Cl
 	if err := s.usable(context.WithoutCancel(ctx)); err != nil {
 		// The version changed, or the store was closed, while the call was under way. If the jobs
 		// cannot be handed back, they are recovered later.
-		_, _ = s.Release(ctx, claims, false)
+		_, _ = s.release(ctx, claims, false)
 		return nil, err
 	}
 	return claims, nil
@@ -163,6 +168,11 @@ func (s *Store) Release(ctx context.Context, claims []exyron.Claim, countAttempt
 	if err := s.open(ctx); err != nil {
 		return nil, err
 	}
+	return s.release(ctx, claims, countAttempt)
+}
+
+// release is like Release, and also works while the store is being closed.
+func (s *Store) release(ctx context.Context, claims []exyron.Claim, countAttempt bool) ([]string, error) {
 	count := "0"
 	if countAttempt {
 		count = "1"

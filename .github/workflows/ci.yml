@@ -152,7 +152,7 @@ jobs:
       - name: Check that every case ran
         run: |
           missing=0
-          for name in GoToGo GoToNode NodeToGo NodeToNode FailInGo FailInNode PauseInGo PauseInNode KillGo KillNode Together; do
+          for name in GoToGo GoToNode NodeToGo NodeToNode FailInGo FailInNode PauseInGo PauseInNode KillGo KillNode LongInGo LongInNode IdleGo Together; do
             if ! grep -qF -- "--- PASS: TestInterop/$name (" "$RUNNER_TEMP/interop.txt"; then
               echo "::error::The case $name was skipped or is missing"
               missing=1

@@ -58,7 +58,6 @@ func main() {
 This is early work and nothing is released. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
 
 - **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
-- **Workers that wait for a job on Redis.** They ask for jobs again and again instead, about once a second while there are none.
 - **Adding a job and waiting for its result.** Until then, `client.Job` reads a job with its status and result.
 - Tools for the dead letters, repeated jobs, and gRPC.
 
@@ -102,7 +101,7 @@ A worker stops when the context of `Run` ends. Running jobs then have 25 seconds
 
 `exyron.Storage` says what a store has to do. `memstore` is a store in the memory of one program, for tests: its jobs run only in the program that adds them, and are gone when it ends.
 
-`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, whether it uses the Go or the Node version. A test runs both on one queue, on the oldest and the newest Redis: each adds jobs for the other, does the next run of a job that failed in the other, follows a pause that the other set, and finishes the jobs of the other after it was killed. It is a module of its own, so that only programs that use it need a Redis driver.
+`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, whether it uses the Go or the Node version. A test runs both on one queue, on the oldest and the newest Redis: each adds jobs for the other, does the next run of a job that failed in the other, follows a pause that the other set, finishes the jobs of the other after it was killed, and leaves the other a job that runs for longer than a minute. It is a module of its own, so that only programs that use it need a Redis driver.
 
 ```go
 store, err := redisstore.Open(ctx, "redis://localhost:6379", redisstore.KeyPrefix("shop"))
@@ -111,6 +110,8 @@ if err != nil {
 }
 defer store.Close()
 ```
+
+A worker with nothing to do waits at Redis for the next job, on a second connection that all its queues share. The first queue that waits sees a new job at once, and the others within about a second.
 
 You can use `storagetest` to check the storage contract. A store with a server needs its own tests for format version mismatches and calls that fail partway through because the connection is lost.
 
@@ -138,7 +139,7 @@ The tests of `redisstore` are skipped unless `EXYRON_REDIS_URL` names a Redis th
 EXYRON_REDIS_URL=redis://localhost:6390 go -C redisstore test -race ./...
 ```
 
-The test of Go and Node on one queue is in `internal/interop` and takes one to two minutes, because a job of a killed program is free only after one. It needs `node`, and in `EXYRON_NODE_PROJECT` the absolute path of a checkout of the [Node project](https://github.com/DragonUncaged/exyron) in which the packages `core` and `backend-redis` are built. Without that variable it is skipped. The workflow has the commit that it runs with.
+The test of Go and Node on one queue is in `internal/interop` and takes about two minutes, because a job of a killed program is free only after one, and another job has to run for longer than that. It needs `node`, and in `EXYRON_NODE_PROJECT` the absolute path of a checkout of the [Node project](https://github.com/DragonUncaged/exyron) in which the packages `core` and `backend-redis` are built. Without that variable it is skipped. The workflow has the commit that it runs with.
 
 ```sh
 EXYRON_NODE_PROJECT=<path to the Node project> EXYRON_REDIS_URL=redis://localhost:6390 go -C internal/interop test -race ./...

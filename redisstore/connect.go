@@ -34,8 +34,10 @@ func parseURL(url string) (rueidis.ClientOption, error) {
 	// After a lost connection the driver would send some commands again by itself, without saying
 	// so. Whoever sends one again has to know it, see Store.askAgain.
 	option.DisableRetry = true
-	// One connection to one server. Without this the driver looks for a cluster first.
+	// One server. Without this the driver looks for a cluster first.
 	option.ForceSingleClient = true
+	// One connection. Otherwise the driver makes up to four, and chooses one by the key.
+	option.PipelineMultiplex = -1
 	// Otherwise a call without company uses the connection directly, and closes it for all others
 	// when its context ends.
 	option.AlwaysPipelining = true

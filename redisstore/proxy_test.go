@@ -15,6 +15,8 @@ type proxy struct {
 	url    string
 	target string
 	silent atomic.Bool // accepts connections, and passes nothing on
+	away   atomic.Bool // closes connections at once
+	opened atomic.Int64
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
@@ -70,6 +72,10 @@ func listen(t *testing.T) net.Listener {
 // serve passes on what comes from a client and from the server, until one of them ends.
 func (p *proxy) serve(t *testing.T, client net.Conn) {
 	defer p.track(client)()
+	p.opened.Add(1)
+	if p.away.Load() {
+		return
+	}
 	if p.silent.Load() {
 		_, _ = io.Copy(io.Discard, client) // until the client gives up
 		return

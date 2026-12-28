@@ -38,6 +38,7 @@ func (s *Store) watchFormat(ctx context.Context, every time.Duration) {
 			s.mu.Lock()
 			s.mismatch = err
 			s.mu.Unlock()
+			s.endWaits(func(string) bool { return true })
 			return
 		}
 	}

@@ -37,6 +37,7 @@ type newJob struct {
 	Delay    int             `json:"delay"`
 	Attempts int             `json:"attempts"`
 	Backoff  int             `json:"backoff"`
+	Timeout  int             `json:"timeout"`
 }
 
 // behaviour is what a worker does with every job.
@@ -207,6 +208,9 @@ func prepare[In any](j newJob) (*exyron.Job, error) {
 	if j.Attempts > 0 {
 		options = append(options, exyron.MaxAttempts(j.Attempts), exyron.BackoffKind(exyron.BackoffFixed),
 			exyron.BackoffBase(milliseconds(j.Backoff)), exyron.BackoffJitter(false))
+	}
+	if j.Timeout > 0 {
+		options = append(options, exyron.Timeout(milliseconds(j.Timeout)))
 	}
 	return exyron.NewTask[In, any](j.Name).NewJob(in, options...)
 }

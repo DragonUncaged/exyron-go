@@ -23,7 +23,8 @@ func TestInterop(t *testing.T) {
 			}
 		})
 	}
-	for _, l := range languages() {
+	for _, l := range languages() { // the slow ones first
+		run("LongIn"+string(l), func(s *scene) { long(s, l) })
 		run("Kill"+string(l), func(s *scene) { killed(s, l) })
 	}
 	for _, from := range languages() {
@@ -35,6 +36,7 @@ func TestInterop(t *testing.T) {
 		run("FailIn"+string(l), func(s *scene) { failed(s, l) })
 		run("PauseIn"+string(l), func(s *scene) { pausedBy(s, l) })
 	}
+	run("IdleGo", idle)
 	run("Together", together)
 }
 
@@ -225,6 +227,85 @@ func killed(s *scene, in language) {
 			}
 		}
 	}
+	s.check(want...)
+	s.nothingLeft()
+}
+
+// long runs a job for longer than a program may be silent. A worker of the other language, which has
+// free slots and looks for lost jobs all that time, must leave it alone.
+func long(s *scene, in language) {
+	// Without a sign of life, a job is free after 60 seconds, and a worker looks every 30 seconds. So
+	// it would be taken over after 90 at most.
+	const (
+		length = 95 * time.Second
+		limit  = 3 * time.Minute // of the job, which is 30 seconds unless it says otherwise
+	)
+	payload := json.RawMessage(`"hello"`)
+	echo := newJob{Name: "echo", Payload: payload}
+	beside := s.start(in.other(), "works beside it")
+	slow := echo
+	slow.Timeout = int(limit.Milliseconds())
+	held := beside.add(s, slow)
+
+	holder := s.start(in, "runs the long job")
+	holder.work(s, behaviour{Slots: 1, Wait: int(length.Milliseconds())})
+	s.until(patience, "the long job has begun", func() bool { return len(holder.began()) == 1 })
+	began := holder.began()[0].at
+	beside.work(s, behaviour{Slots: 2})
+
+	// The holder has no free slot, so these two show that the other worker runs, at the start and
+	// shortly before the end.
+	first := beside.add(s, echo)
+	s.reach("completed", first)
+	time.Sleep(time.Until(began.Add(length - 2*time.Second)))
+	last := beside.add(s, echo)
+	s.reach("completed", last)
+	s.reach("completed", held)
+	if took := time.Since(began); took < length {
+		s.Errorf("the long job was completed after only %v", took)
+	}
+	holder.stop(s)
+	beside.stop(s)
+
+	checkRuns(s, holder, map[string][]int{held: {1}}, payload)
+	checkRuns(s, beside, map[string][]int{first: {1}, last: {1}}, payload)
+	var want []job
+	for _, id := range []string{held, first, last} {
+		want = append(want, job{ID: id, Status: "completed", Attempt: 1, Result: payload})
+	}
+	s.check(want...)
+	s.nothingLeft()
+}
+
+// idle gives a Go worker one job after the other, each when it has nothing to do.
+func idle(s *scene) {
+	const (
+		jobs = 250
+		// A worker that asks once a second would need about 250 seconds.
+		limit = 20 * time.Second
+	)
+	payload := json.RawMessage(`"hello"`)
+	adder := s.start(inNode, "adds")
+	worker := s.start(inGo, "is idle")
+	worker.work(s, behaviour{Slots: 1})
+
+	all := map[string][]int{}
+	var want []job
+	began := time.Now()
+	for range jobs {
+		id := adder.add(s, newJob{Name: "echo", Payload: payload})
+		for adder.ask(s, command{Do: "read", IDs: []string{id}}).Jobs[0].Status != "completed" {
+			if time.Since(began) > limit {
+				s.Fatalf("after %v only %d of %d jobs are done", limit, len(want), jobs)
+			}
+		}
+		all[id] = []int{1}
+		want = append(want, job{ID: id, Status: "completed", Attempt: 1, Result: payload})
+		time.Sleep(20 * time.Millisecond) // The worker has asked for more by then, and found nothing.
+	}
+	s.Logf("%d jobs took %v", jobs, time.Since(began))
+	worker.stop(s)
+	checkRuns(s, worker, all, payload)
 	s.check(want...)
 	s.nothingLeft()
 }
