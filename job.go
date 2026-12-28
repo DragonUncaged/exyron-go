@@ -28,6 +28,12 @@ const (
 	StatusDead Status = "dead"
 )
 
+// Ended reports whether a job with this status has ended for good: it is completed, dead or failed,
+// and will not run again by itself. A job that waits for another run has not ended.
+func (s Status) Ended() bool {
+	return s == StatusCompleted || s == StatusDead || s == StatusFailed
+}
+
 // Backoff says how the delay before a retry grows from one run to the next. Any
 // other text, such as the "custom" of a Node job with a backoff function, works
 // like BackoffExponential.
@@ -135,6 +141,9 @@ type Job struct {
 
 // JobError is what a store keeps about a run that failed. A pointer is nil when
 // the field is not set.
+//
+// It is also the error of [Task.Call] and [Task.Await] for a job that ended without success. Get it
+// with [errors.As].
 type JobError struct {
 	Message string `json:"message"`
 	// Code, Category and Stack are set only by programs that store an error of
@@ -144,6 +153,14 @@ type JobError struct {
 	Category *string `json:"category,omitempty"`
 	// Retryable is true if the job went back to its queue.
 	Retryable bool `json:"retryable"`
+}
+
+// Error returns the Message, or says that there is none.
+func (e *JobError) Error() string {
+	if e.Message == "" {
+		return "no reason is stored"
+	}
+	return e.Message
 }
 
 // NewJob returns a job that is ready to be added: it has a new id, waits in the

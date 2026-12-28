@@ -54,6 +54,12 @@ func (c *check) calls(job *exyron.Job, claim exyron.Claim) []call {
 			return err
 		}})
 	}
+	if waiter, ok := c.store.(exyron.JobWaiter); ok {
+		list = append(list, call{"JobWait", func(ctx context.Context) error {
+			_, err := waiter.JobWait(ctx, claim.Job.ID)
+			return err
+		}})
+	}
 	return list
 }
 

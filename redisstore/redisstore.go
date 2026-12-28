@@ -17,16 +17,18 @@ import (
 )
 
 var (
-	_ exyron.Storage = (*Store)(nil)
-	_ exyron.Pauser  = (*Store)(nil)
-	_ exyron.Waiter  = (*Store)(nil)
+	_ exyron.Storage   = (*Store)(nil)
+	_ exyron.Pauser    = (*Store)(nil)
+	_ exyron.Waiter    = (*Store)(nil)
+	_ exyron.JobWaiter = (*Store)(nil)
 )
 
-// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser] and an [exyron.Waiter]. Make
-// one with [Open].
+// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser], an [exyron.Waiter] and an
+// [exyron.JobWaiter]. Make one with [Open].
 //
 // It uses one connection for all calls, and a second one on which ClaimWait waits, made for the first
-// job that is waited for. It makes a new one when a connection is lost. When a connection
+// job that is waited for. While JobWait is used, and for a second or two after that, a third one tells
+// it which jobs have ended. The store makes a new one when a connection is lost. When a connection
 // is lost during a call, nobody can tell whether Redis ran it. Enqueue, Complete, Fail, Confirm,
 // Job and Paused then try once more, and find out whether the first try worked. The other
 // methods return the error, because the answer to a second try could be wrong.
@@ -43,6 +45,7 @@ type Store struct {
 	end      func()          // ends life
 	listed   sync.Map        // names of queues that a call of scheduleJob has registered
 	line     *line           // for ClaimWait
+	ends     ends            // for JobWait
 	mu       sync.Mutex      // guards what follows, and the start of a goroutine in running
 	closed   bool            // no more calls
 	gone     bool            // no more goroutines either
@@ -59,6 +62,7 @@ type Option func(*settings)
 type settings struct {
 	prefix      string
 	formatEvery time.Duration
+	endsEvery   time.Duration
 }
 
 // KeyPrefix sets what the names of all keys start with. A colon is added to it. The default is
@@ -81,7 +85,7 @@ func Open(ctx context.Context, url string, options ...Option) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	config := settings{prefix: "exyron", formatEvery: formatEvery}
+	config := settings{prefix: "exyron", formatEvery: formatEvery, endsEvery: endsEvery}
 	for _, option := range options {
 		option(&config)
 	}
@@ -106,6 +110,7 @@ func Open(ctx context.Context, url string, options ...Option) (*Store, error) {
 	s := &Store{
 		client: client, password: driver.Password, scripts: scripts, prefix: config.prefix + ":",
 		life: life, end: end, line: newLine(driver), waits: map[*wait]struct{}{},
+		ends: ends{driver: driver, every: config.endsEvery, jobs: map[string]*awaited{}},
 	}
 	if err == nil {
 		err = s.start(ctx)

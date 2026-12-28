@@ -42,7 +42,7 @@ type session struct {
 	onEvent  func(Event)
 	queues   []*workQueue
 
-	// values is the parent of all contexts here. It never ends.
+	// values is where all contexts here come from. It never ends.
 	values context.Context
 	// asking is for calls that a stop cuts short, claims for Claim, which may bring jobs and so
 	// gets a little longer, and calls for all that has to be done before the end.

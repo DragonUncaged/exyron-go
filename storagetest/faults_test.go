@@ -84,13 +84,14 @@ type broken struct {
 	resume    func(context.Context, string) (bool, error)
 	paused    func(context.Context, string) (bool, error)
 	claimWait func(context.Context, string, int) ([]exyron.Claim, error)
+	jobWait   func(context.Context, string) (*exyron.Job, error)
 }
 
 func newBroken() *broken {
 	s := memstore.New()
 	return &broken{
 		s, s.Enqueue, s.Claim, s.Complete, s.Fail, s.Release, s.Confirm, s.Recover, s.Promote,
-		s.Job, s.Close, s.Pause, s.Resume, s.Paused, s.ClaimWait,
+		s.Job, s.Close, s.Pause, s.Resume, s.Paused, s.ClaimWait, s.JobWait,
 	}
 }
 
@@ -135,6 +136,10 @@ func (b *broken) Paused(ctx context.Context, queue string) (bool, error) { retur
 
 func (b *broken) ClaimWait(ctx context.Context, queue string, limit int) ([]exyron.Claim, error) {
 	return b.claimWait(ctx, queue, limit)
+}
+
+func (b *broken) JobWait(ctx context.Context, id string) (*exyron.Job, error) {
+	return b.jobWait(ctx, id)
 }
 
 // faults returns, for the name of a promise, stores that break it, by what they do wrong.
@@ -818,6 +823,121 @@ func faults() map[string]map[string]func(*broken) {
 				}
 			},
 		},
+		"JobWait/not found": {
+			"waits for the job to come": func(b *broken) {
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					for {
+						if job, err := b.Store.JobWait(ctx, id); !errors.Is(err, exyron.ErrJobNotFound) {
+							return job, err
+						}
+						time.Sleep(time.Millisecond)
+					}
+				}
+			},
+		},
+		"JobWait/is completed already": {"waits for the next end": func(b *broken) { missEnd(b) }},
+		"JobWait/is dead already":      {"waits for the next end": func(b *broken) { missEnd(b) }},
+		"JobWait/is failed already":    {"waits for the next end": func(b *broken) { missEnd(b) }},
+		"JobWait/becomes completed": {
+			"looks only once": func(b *broken) { missOutcome(b, exyron.StatusCompleted) },
+			"loses the result": func(b *broken) {
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					job, err := b.Store.JobWait(ctx, id)
+					if job != nil {
+						job.Result = nil
+					}
+					return job, err
+				}
+			},
+		},
+		"JobWait/becomes dead":   {"does not know this end": func(b *broken) { missOutcome(b, exyron.StatusDead) }},
+		"JobWait/becomes failed": {"does not know this end": func(b *broken) { missOutcome(b, exyron.StatusFailed) }},
+		"JobWait/other runs": {
+			"returns after the first run": func(b *broken) {
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					for ran := false; ctx.Err() == nil; {
+						job, err := b.Store.Job(ctx, id)
+						active := err == nil && job.Status == exyron.StatusActive
+						if err != nil || (ran && !active) {
+							return job, err
+						}
+						ran = active
+						time.Sleep(time.Millisecond)
+					}
+					return nil, ctx.Err()
+				}
+			},
+		},
+		"JobWait/several calls": {
+			"gives all of them the same job": func(b *broken) {
+				var mu sync.Mutex
+				jobs := map[string]*exyron.Job{}
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					job, err := b.Store.JobWait(ctx, id)
+					mu.Lock()
+					defer mu.Unlock()
+					if jobs[id] == nil {
+						jobs[id] = job
+					}
+					return jobs[id], err
+				}
+			},
+			"returns from all with one job": func(b *broken) {
+				end := make(chan *exyron.Job, 6)
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					go func() {
+						if job, err := b.Store.JobWait(ctx, id); err == nil {
+							for range cap(end) {
+								end <- job
+							}
+						}
+					}()
+					return <-end, nil
+				}
+			},
+		},
+		"JobWait/context": {
+			"hides the end of the context": func(b *broken) {
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					job, err := b.Store.JobWait(ctx, id)
+					if ctx.Err() != nil {
+						return b.Store.Job(context.WithoutCancel(ctx), id)
+					}
+					return job, err
+				}
+			},
+		},
+		"JobWait/Close": {
+			"returns nothing": func(b *broken) {
+				b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+					job, _ := b.Store.JobWait(ctx, id)
+					return job, nil
+				}
+			},
+		},
+	}
+}
+
+// missEnd lets a call that waits for a job overlook that it has ended before.
+func missEnd(b *broken) {
+	b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+		if job, err := b.Store.Job(ctx, id); err != nil || !job.Status.Ended() {
+			return b.Store.JobWait(ctx, id)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+}
+
+// missOutcome lets a call that waits for a job overlook that it ends with this status.
+func missOutcome(b *broken, status exyron.Status) {
+	b.jobWait = func(ctx context.Context, id string) (*exyron.Job, error) {
+		job, err := b.Store.JobWait(ctx, id)
+		if err == nil && job.Status == status {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return job, err
 	}
 }
 
@@ -1093,6 +1213,8 @@ func TestOptionalParts(t *testing.T) {
 			switch {
 			case strings.HasPrefix(p.name, "ClaimWait/"):
 				want = "exyron.Waiter"
+			case strings.HasPrefix(p.name, "JobWait/"):
+				want = "exyron.JobWaiter"
 			case strings.HasPrefix(p.name, "Pause/"):
 				want = "exyron.Pauser"
 			case strings.HasSuffix(p.name, "/unreadable job"):

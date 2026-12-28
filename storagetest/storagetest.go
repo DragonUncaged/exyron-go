@@ -34,15 +34,15 @@ import (
 // Give the suite a key prefix or schema that no other program uses. The subtests run in
 // parallel, at most as many at once as the flag -parallel says.
 //
-// The subtests expect that a call takes well under 100 ms, apart from one that waits for a
-// job. With a slower store, a subtest can fail although the store is correct.
+// The subtests expect that a call takes well under 100 ms, apart from one that waits.
+// With a slower store, a subtest can fail although the store is correct.
 //
 // A server has to run on a clock that agrees with the one of this machine, because the store
 // goes by its own clock when a job is due, and the suite by the one here. Do not call Run in
 // a bubble of testing/synctest, which allows no subtests.
 //
 // What a store need not have is checked if it is there, and otherwise skipped with a message:
-// [exyron.Pauser], [exyron.Waiter] and [Spoiler].
+// [exyron.Pauser], [exyron.Waiter], [exyron.JobWaiter] and [Spoiler].
 func Run(t *testing.T, newStore func(t *testing.T) exyron.Storage) {
 	t.Helper()
 	for _, p := range promises() {
@@ -73,7 +73,7 @@ type promise struct {
 }
 
 func promises() []promise {
-	return slices.Concat(jobPromises(), claimPromises(), outcomePromises(), keeperPromises(), callPromises(), pausePromises(), waitPromises())
+	return slices.Concat(jobPromises(), claimPromises(), outcomePromises(), keeperPromises(), callPromises(), pausePromises(), waitPromises(), jobWaitPromises())
 }
 
 func (p promise) check(t testing.TB, store exyron.Storage, patience time.Duration) {
@@ -227,6 +227,15 @@ func (c *check) waiter() exyron.Waiter {
 	waiter, ok := c.store.(exyron.Waiter)
 	if !ok {
 		c.Skip("skipped: this store is not an exyron.Waiter")
+	}
+	return waiter
+}
+
+func (c *check) jobWaiter() exyron.JobWaiter {
+	c.Helper()
+	waiter, ok := c.store.(exyron.JobWaiter)
+	if !ok {
+		c.Skip("skipped: this store is not an exyron.JobWaiter")
 	}
 	return waiter
 }
