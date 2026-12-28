@@ -1,0 +1,140 @@
+package redisstore
+
+import (
+	"context"
+	"crypto/sha1" //nolint:gosec // Redis finds a script by the SHA-1 of its text.
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/redis/rueidis"
+
+	exyron "github.com/DragonUncaged/exyron-go"
+	"github.com/DragonUncaged/exyron-go/spec"
+)
+
+// errNoAnswer is the error of a call that Redis did not answer, because the connection was lost or
+// could not be made. Redis may have run it.
+var errNoAnswer = errors.New("no answer from Redis")
+
+// script is a script of the storage format.
+type script struct{ text, sha string }
+
+// scripts are those that this store runs. Each has the name of its file in spec/lua.
+type scripts struct {
+	enqueueJobs, scheduleJob, promoteJobs, claimJobs, ackJob, nackJob, returnHeldJobs, confirmJobs, recoverJobs script
+}
+
+func loadScripts() (all scripts, err error) {
+	for name, to := range map[string]*script{
+		"enqueueJobs":    &all.enqueueJobs,
+		"scheduleJob":    &all.scheduleJob,
+		"promoteJobs":    &all.promoteJobs,
+		"claimJobs":      &all.claimJobs,
+		"ackJob":         &all.ackJob,
+		"nackJob":        &all.nackJob,
+		"returnHeldJobs": &all.returnHeldJobs,
+		"confirmJobs":    &all.confirmJobs,
+		"recoverJobs":    &all.recoverJobs,
+	} {
+		text, err := spec.Script(name)
+		if err != nil {
+			return all, fmt.Errorf("redisstore: %w", err)
+		}
+		sum := sha1.Sum([]byte(text)) //nolint:gosec // see the import
+		*to = script{text: text, sha: hex.EncodeToString(sum[:])}
+	}
+	return all, nil
+}
+
+// command returns the command that runs a script which Redis already has.
+func (s *Store) command(script script, keys, args []string) rueidis.Completed {
+	return s.client.B().Evalsha().Sha1(script.sha).Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build()
+}
+
+// run returns a function that runs a script, for ask and askAgain. It sends the text if Redis does
+// not have the script, for example after a restart. Redis did nothing then, so this is no second try.
+func (s *Store) run(ctx context.Context, script script, keys, args []string) func() rueidis.RedisResult {
+	return func() rueidis.RedisResult {
+		reply := s.client.Do(ctx, s.command(script, keys, args))
+		if refusal, ok := rueidis.IsRedisErr(reply.Error()); ok && refusal.IsNoScript() {
+			reply = s.client.Do(ctx, s.client.B().Eval().Script(script.text).
+				Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build())
+		}
+		return reply
+	}
+}
+
+// ask makes one call of the driver and returns the reply. If there is none, the error in it is
+// one that the user of a store may see: that of ctx, an ErrStoreClosed or an errNoAnswer.
+func (s *Store) ask(ctx context.Context, call func() rueidis.RedisResult) rueidis.RedisResult {
+	return s.askAll(ctx, 1, func() []rueidis.RedisResult { return []rueidis.RedisResult{call()} })[0]
+}
+
+// askAgain is like ask, but tries once more if there was no answer. It is for calls that change
+// nothing when they are run a second time, and give the same answer. Those that give
+// another one use ask, and look at hasNoAnswer.
+func (s *Store) askAgain(ctx context.Context, call func() rueidis.RedisResult) rueidis.RedisResult {
+	reply := s.ask(ctx, call)
+	if hasNoAnswer(reply) {
+		reply = s.ask(ctx, call)
+	}
+	return reply
+}
+
+// askAll is like ask for several commands that are sent together. call returns n replies.
+//
+// The call has a goroutine of its own, because the driver waits for a new connection without a
+// look at ctx. It does look before it sends anything.
+func (s *Store) askAll(ctx context.Context, n int, call func() []rueidis.RedisResult) []rueidis.RedisResult {
+	all := func(err error) []rueidis.RedisResult {
+		replies := make([]rueidis.RedisResult, n)
+		for i := range replies {
+			replies[i] = rueidis.NewErrorResult(err)
+		}
+		return replies
+	}
+	if err := ctx.Err(); err != nil {
+		return all(err)
+	}
+	answer := make(chan []rueidis.RedisResult, 1)
+	if !s.spawn(func() { answer <- call() }) {
+		return all(exyron.ErrStoreClosed)
+	}
+	select {
+	case replies := <-answer:
+		for i, reply := range replies {
+			if err := reply.NonRedisError(); err != nil {
+				replies[i] = rueidis.NewErrorResult(s.visible(ctx, err))
+			}
+		}
+		return replies
+	case <-ctx.Done():
+		return all(ctx.Err())
+	}
+}
+
+func hasNoAnswer(reply rueidis.RedisResult) bool {
+	return errors.Is(reply.NonRedisError(), errNoAnswer)
+}
+
+// visible returns the error for the user when the driver has no reply but err.
+func (s *Store) visible(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if s.isClosed() {
+		return exyron.ErrStoreClosed
+	}
+	text := err.Error()
+	switch {
+	case s.password != "" && strings.Contains(text, s.password):
+		// An old server repeats the command that it does not know. The cause would tell too.
+		return fmt.Errorf("%w: %s", errNoAnswer, strings.ReplaceAll(text, s.password, "xxxxx"))
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// This call waited for a connection that another one was making when its context ended.
+		return fmt.Errorf("%w: no connection was made: %s", errNoAnswer, text)
+	}
+	return fmt.Errorf("%w: %w", errNoAnswer, err)
+}

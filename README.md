@@ -57,7 +57,8 @@ func main() {
 
 This is early work and nothing is released. The goal is to share queues with the Node version of Exyron, so that a job added from one can be run by the other. Still missing:
 
-- **A store for Redis, PostgreSQL or SQLite.** The only store keeps its jobs in memory, so jobs run only in the program that adds them, and are gone when it ends.
+- **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
+- **Workers that wait for a job on Redis.** They ask for jobs again and again instead, about once a second while there are none.
 - **Adding a job and waiting for its result.** Until then, `client.Job` reads a job with its status and result.
 - Tools for the dead letters, repeated jobs, and gRPC.
 
@@ -99,7 +100,19 @@ A worker stops when the context of `Run` ends. Running jobs then have 25 seconds
 
 ## Stores
 
-`exyron.Storage` says what a store has to do. `memstore` is a store in the memory of one program, for tests. You can use `storagetest` to check the storage contract. A store with a server needs its own tests for format version mismatches and calls that fail partway through because the connection is lost.
+`exyron.Storage` says what a store has to do. `memstore` is a store in the memory of one program, for tests: its jobs run only in the program that adds them, and are gone when it ends.
+
+`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, and it is made to share them with the Node version too. It is a module of its own, so that only programs that use it need a Redis driver.
+
+```go
+store, err := redisstore.Open(ctx, "redis://localhost:6379", redisstore.KeyPrefix("shop"))
+if err != nil {
+	log.Fatal(err)
+}
+defer store.Close()
+```
+
+You can use `storagetest` to check the storage contract. A store with a server needs its own tests for format version mismatches and calls that fail partway through because the connection is lost.
 
 ```go
 func TestStore(t *testing.T) {
@@ -117,7 +130,13 @@ go test -race ./...
 golangci-lint run
 ```
 
-The tests need no database. One of them runs the program at the top of this file. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. Two tests do random things for a moment, or for as long as `EXYRON_RANDOM_RUN` says: `TestRandomUse` in `memstore` lets many goroutines use one store, and `TestRandomTrouble` runs workers on a store that fails. For example: `EXYRON_RANDOM_RUN=1m go test -race -run RandomTrouble .` The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
+The tests of the main module need no database. One of them runs the program at the top of this file. Two of them can also run as fuzz tests, `FuzzDecode` and `FuzzRoundTrip` in `internal/format`, and CI does so for 30 seconds. Two tests do random things for a moment, or for as long as `EXYRON_RANDOM_RUN` says: `TestRandomUse` in `memstore` lets many goroutines use one store, and `TestRandomTrouble` runs workers on a store that fails. For example: `EXYRON_RANDOM_RUN=1m go test -race -run RandomTrouble .` The lint rules are in `.golangci.yml`, and the version of golangci-lint is in `.github/workflows/ci.yml`.
+
+The tests of `redisstore` are skipped unless `EXYRON_REDIS_URL` names a Redis that they may write to. They refuse port 6379, where a Redis with real data is likely to be, and they remove what they have written.
+
+```sh
+EXYRON_REDIS_URL=redis://localhost:6390 go -C redisstore test -race ./...
+```
 
 ## The storage format
 
