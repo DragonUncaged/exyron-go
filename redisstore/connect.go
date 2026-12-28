@@ -41,6 +41,9 @@ func parseURL(url string) (rueidis.ClientOption, error) {
 	// Otherwise a call without company uses the connection directly, and closes it for all others
 	// when its context ends.
 	option.AlwaysPipelining = true
+	// When several calls are under way, the driver lets the others add their commands before it
+	// writes, so that more of them reach Redis together. A call that is alone does not wait.
+	option.YieldBeforeFlush = true
 	option.DisableCache = true // Nothing here reads a key often enough.
 	option.RingScaleEachConn = ringScale
 	option.ReadBufferEachConn, option.WriteBufferEachConn = bufferSize, bufferSize
