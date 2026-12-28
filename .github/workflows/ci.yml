@@ -155,7 +155,8 @@ jobs:
       - name: Look for processes after the time limit
         if: always()
         run: |
-          go -C internal/interop test -race -count=1 -run TestInterop/Kill -timeout 20s ./... | grep -m1 'panic: test timed out'
+          go -C internal/interop test -race -count=1 -run TestInterop/Kill -timeout 20s ./... > "$RUNNER_TEMP/limit.txt" 2>&1 || true
+          grep 'panic: test timed out' "$RUNNER_TEMP/limit.txt"
           sleep 7
           if pgrep -af 'goprogram|main\.mjs'; then exit 1; else echo "no process is left"; fi
       - name: Check that every case ran
