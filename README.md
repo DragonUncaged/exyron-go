@@ -55,7 +55,7 @@ func main() {
 
 ## What does not exist yet
 
-This is early work and nothing is released. The goal is to share queues with the Node version of Exyron, so that a job added from one can be run by the other. Still missing:
+This is early work and nothing is released. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
 
 - **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
 - **Workers that wait for a job on Redis.** They ask for jobs again and again instead, about once a second while there are none.
@@ -102,7 +102,7 @@ A worker stops when the context of `Run` ends. Running jobs then have 25 seconds
 
 `exyron.Storage` says what a store has to do. `memstore` is a store in the memory of one program, for tests: its jobs run only in the program that adds them, and are gone when it ends.
 
-`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, and it is made to share them with the Node version too. It is a module of its own, so that only programs that use it need a Redis driver.
+`redisstore` keeps jobs in Redis 6.0.6 or later, but not in a Redis Cluster. Every program that uses the same Redis and the same key prefix shares the queues, whether it uses the Go or the Node version. A test runs both on one queue, on the oldest and the newest Redis: each adds jobs for the other, does the next run of a job that failed in the other, follows a pause that the other set, and finishes the jobs of the other after it was killed. It is a module of its own, so that only programs that use it need a Redis driver.
 
 ```go
 store, err := redisstore.Open(ctx, "redis://localhost:6379", redisstore.KeyPrefix("shop"))
@@ -136,6 +136,12 @@ The tests of `redisstore` are skipped unless `EXYRON_REDIS_URL` names a Redis th
 
 ```sh
 EXYRON_REDIS_URL=redis://localhost:6390 go -C redisstore test -race ./...
+```
+
+The test of Go and Node on one queue is in `internal/interop` and takes one to two minutes, because a job of a killed program is free only after one. It needs `node`, and in `EXYRON_NODE_PROJECT` the absolute path of a checkout of the [Node project](https://github.com/DragonUncaged/exyron) in which the packages `core` and `backend-redis` are built. Without that variable it is skipped. The workflow has the commit that it runs with.
+
+```sh
+EXYRON_NODE_PROJECT=<path to the Node project> EXYRON_REDIS_URL=redis://localhost:6390 go -C internal/interop test -race ./...
 ```
 
 ## The storage format
