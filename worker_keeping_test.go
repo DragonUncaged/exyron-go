@@ -522,12 +522,20 @@ func TestPause(t *testing.T) {
 				if n := claims() - before; n != 0 {
 					b.Errorf("%d claims from a paused queue", n)
 				}
+				b.sees("JobStarted", "QueuePaused", "JobStarted", "JobCompleted", "JobCompleted")
 				if _, err := b.store.Resume(b.Context(), "work"); err != nil {
 					b.Fatal(err)
 				}
 				b.pass(time.Second)
 				b.is(waiting, exyron.StatusActive, 1)
-				b.sees("JobStarted", "QueuePaused", "JobStarted", "JobCompleted", "JobCompleted", "QueueResumed", "JobStarted")
+				// The worker looks for jobs while it tells about the end of the pause, so either event can
+				// be the first.
+				resumed, _ := eventsOf[exyron.QueueResumed](b)
+				started, _ := eventsOf[exyron.JobStarted](b)
+				completed, _ := eventsOf[exyron.JobCompleted](b)
+				if len(resumed) != 1 || len(started) != 3 || len(completed) != 2 {
+					b.Errorf("%d pauses ended, %d jobs started and %d completed", len(resumed), len(started), len(completed))
+				}
 				b.pass(10 * time.Second)
 				b.clean()
 			})
