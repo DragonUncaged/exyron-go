@@ -182,7 +182,6 @@ func TestCallsEndWithTheirContext(t *testing.T) {
 	p := newProxy(t, a.url)
 	store := a.open(p.url)
 	job := a.add(store)
-	random := func(most time.Duration) time.Duration { return rand.N(most) } //nolint:gosec // no secret
 	var l late
 	var callers sync.WaitGroup
 	end := time.Now().Add(3 * time.Second)
@@ -190,7 +189,8 @@ func TestCallsEndWithTheirContext(t *testing.T) {
 	for i := range 40 {
 		callers.Go(func() {
 			for time.Now().Before(end) {
-				err := l.call(t.Context(), random(30*time.Millisecond), func(ctx context.Context) error {
+				limit := rand.N(30 * time.Millisecond) //nolint:gosec // no secret
+				err := l.call(t.Context(), limit, func(ctx context.Context) error {
 					if i%4 == 0 {
 						return store.Enqueue(ctx, newJob(), newJob())
 					}
@@ -208,7 +208,7 @@ func TestCallsEndWithTheirContext(t *testing.T) {
 		})
 	}
 	for time.Now().Before(end) {
-		time.Sleep(random(40 * time.Millisecond))
+		time.Sleep(rand.N(40 * time.Millisecond)) //nolint:gosec // no secret
 		p.silent.Store(!p.silent.Load())
 		p.drop()
 	}
