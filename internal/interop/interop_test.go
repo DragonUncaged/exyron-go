@@ -122,6 +122,9 @@ func failed(s *scene, in language) {
 
 	failing := s.start(in, "fails")
 	failing.work(s, behaviour{Slots: 2, Fail: reason})
+	if in == inNode {
+		s.until(time.Second, "on purpose", func() bool { return false })
+	}
 	s.until(patience, "one run of the first job and two of the other", func() bool { return len(failing.began()) >= 3 })
 	s.reach("dead", dead)
 	s.reach("pending", again)
@@ -165,6 +168,7 @@ func pausedBy(s *scene, in language) {
 	s.reach("completed", before)
 
 	client.ask(s, command{Do: "pause"})
+	s.Fatal("on purpose")
 	s.paused(true)
 	s.until(patience, "the worker notices the pause", func() bool { return slices.Equal(worker.noticed(), []string{"paused"}) })
 	during := client.add(s, newJob{Name: "echo", Payload: payload})
