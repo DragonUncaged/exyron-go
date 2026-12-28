@@ -21,7 +21,7 @@ import (
 // call is one call of the store that a worker made.
 type call struct {
 	name  string
-	queue string // of Claim, ClaimWait, Recover and Paused
+	queue string // of Claim, ClaimWait, CompleteAndClaim, Recover and Paused
 	at    time.Duration
 	ids   []string // of the claims that were given, or of the jobs that were claimed
 	limit int      // of Claim, ClaimWait and Promote
@@ -29,7 +29,7 @@ type call struct {
 }
 
 // tap is a store that writes down each call and lets a test change what it does. It hides
-// that the store can wait or pause; the types waiting and pausing show it.
+// what the store can do besides a Storage; the types pausing, waiting and chaining show it.
 type tap struct {
 	*memstore.Store
 	began time.Time
@@ -186,6 +186,20 @@ func (s *tap) claimWait(ctx context.Context, queue string, limit int) (claims []
 	return claims, nil
 }
 
+// completeAndClaim notes the id of the job that it claimed.
+func (s *tap) completeAndClaim(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (next *exyron.Claim, err error) {
+	err = s.do(ctx, call{name: "CompleteAndClaim", queue: queue}, func(c *call) (err error) {
+		if next, err = s.CompleteAndClaim(ctx, claim, result, queue); next != nil {
+			c.ids = []string{next.Job.ID}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
 func (s *tap) paused(ctx context.Context, queue string) (paused bool, err error) {
 	err = s.do(ctx, call{name: "Paused", queue: queue}, func(*call) (err error) {
 		paused, err = s.Paused(ctx, queue)
@@ -215,11 +229,18 @@ func (s pausing) Paused(ctx context.Context, queue string) (bool, error) {
 	return s.tap.paused(ctx, queue)
 }
 
-// waiting has everything.
+// waiting can also wait for a job.
 type waiting struct{ pausing }
 
 func (s waiting) ClaimWait(ctx context.Context, queue string, limit int) ([]exyron.Claim, error) {
 	return s.tap.claimWait(ctx, queue, limit)
+}
+
+// chaining can also claim the next job when it completes one.
+type chaining struct{ waiting }
+
+func (s chaining) CompleteAndClaim(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+	return s.tap.completeAndClaim(ctx, claim, result, queue)
 }
 
 // bench is a worker under test, on a store in memory and on the fake clock.
@@ -242,6 +263,7 @@ const (
 	waits  kind = iota // wait and pause
 	polls              // neither
 	pauses             // only pause
+	chains             // wait, pause, and claim the next job with a completion
 )
 
 // with runs a test on the fake clock. The test fails if a goroutine is left at its end.
@@ -265,6 +287,8 @@ func newBench(t *testing.T, k kind, config exyron.WorkerConfig) *bench {
 	switch k {
 	case waits:
 		store = waiting{pausing{b.store, b.store}}
+	case chains:
+		store = chaining{waiting{pausing{b.store, b.store}}}
 	case pauses:
 		store = pausing{b.store, b.store}
 	case polls:

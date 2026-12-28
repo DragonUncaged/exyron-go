@@ -17,21 +17,23 @@ import (
 )
 
 var (
-	_ exyron.Storage   = (*Store)(nil)
-	_ exyron.Pauser    = (*Store)(nil)
-	_ exyron.Waiter    = (*Store)(nil)
-	_ exyron.JobWaiter = (*Store)(nil)
+	_ exyron.Storage         = (*Store)(nil)
+	_ exyron.Pauser          = (*Store)(nil)
+	_ exyron.Waiter          = (*Store)(nil)
+	_ exyron.JobWaiter       = (*Store)(nil)
+	_ exyron.CompleteClaimer = (*Store)(nil)
 )
 
-// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser], an [exyron.Waiter] and an
-// [exyron.JobWaiter]. Make one with [Open].
+// Store is an [exyron.Storage] in Redis. It is also an [exyron.Pauser], an [exyron.Waiter], an
+// [exyron.CompleteClaimer] and an [exyron.JobWaiter]. Make one with [Open].
 //
 // It uses one connection for all calls, and a second one on which ClaimWait waits, made for the first
 // job that is waited for. While JobWait is used, and for a second or two after that, a third one tells
 // it which jobs have ended. The store makes a new one when a connection is lost. When a connection
 // is lost during a call, nobody can tell whether Redis ran it. Enqueue, Complete, Fail, Confirm,
-// Job and Paused then try once more, and find out whether the first try worked. The other
-// methods return the error, because the answer to a second try could be wrong.
+// Job and Paused then try once more, and find out whether the first try worked. So does
+// CompleteAndClaim, but only to complete the job: it returns no next one then. The other methods
+// return the error, because the answer to a second try could be wrong.
 //
 // Jobs leave a queue in the order in which they arrived, whatever their CreatedAt. When Enqueue
 // is given an id that is taken, it still adds the other jobs of the call, unless the id comes

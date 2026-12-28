@@ -24,7 +24,7 @@ type script struct{ text, sha string }
 // scripts are those that this store runs. Each has the name of its file in spec/lua.
 type scripts struct {
 	enqueueJobs, scheduleJob, promoteJobs, claimJobs, ackJob, nackJob, returnHeldJobs, confirmJobs, recoverJobs script
-	lookForJobs, activateJob                                                                                    script
+	lookForJobs, activateJob, ackAndClaim                                                                       script
 }
 
 func loadScripts() (all scripts, err error) {
@@ -40,6 +40,7 @@ func loadScripts() (all scripts, err error) {
 		"recoverJobs":    &all.recoverJobs,
 		"lookForJobs":    &all.lookForJobs,
 		"activateJob":    &all.activateJob,
+		"ackAndClaim":    &all.ackAndClaim,
 	} {
 		text, err := spec.Script(name)
 		if err != nil {

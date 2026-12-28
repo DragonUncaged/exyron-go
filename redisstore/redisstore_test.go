@@ -168,6 +168,15 @@ func TestForgottenScripts(t *testing.T) {
 		t.Errorf("the job is %q", got)
 	}
 
+	a.add(store)
+	claim = a.claim(store)
+	waiting := a.add(store)
+	forget()
+	next, err := store.CompleteAndClaim(ctx, claim, nil, "work")
+	if a.ok(err); next == nil || next.Job.ID != waiting.ID {
+		t.Errorf("CompleteAndClaim returned %v", next)
+	}
+
 	forget()
 	later := newJob()
 	later.RunAt = time.Now().Add(100 * time.Millisecond)

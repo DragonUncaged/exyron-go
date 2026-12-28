@@ -81,7 +81,7 @@ func TestFormatThatChanges(t *testing.T) {
 	a := newArea(t)
 	store := a.open("", every(10*time.Millisecond))
 	var held []exyron.Claim
-	for range 4 {
+	for range 5 {
 		a.add(store)
 		held = append(held, a.claim(store))
 	}
@@ -118,7 +118,13 @@ func TestFormatThatChanges(t *testing.T) {
 	}
 	a.ok(store.Complete(ctx, held[0], nil))
 	a.ok(store.Fail(ctx, held[1], exyron.Failure{Status: exyron.StatusDead}))
-	if ids, err := store.Release(ctx, held[2:], false); err != nil || len(ids) != 2 {
+	if next, err := store.CompleteAndClaim(ctx, held[4], nil, "work"); err != nil || next != nil {
+		t.Errorf("CompleteAndClaim returned %v, %v", next, err)
+	}
+	if got := a.read(store, held[4].Job.ID).Status; got != exyron.StatusCompleted {
+		t.Errorf("after CompleteAndClaim the job is %q", got)
+	}
+	if ids, err := store.Release(ctx, held[2:4], false); err != nil || len(ids) != 2 {
 		t.Errorf("Release returned %q, %v", ids, err)
 	}
 }

@@ -206,7 +206,7 @@ func complete() Results {
 				round.Runs = append(round.Runs, Run{
 					Measure: m.name, Version: v, JobsPerSecond: 1000, WorkerMicroseconds: 20, RedisMicroseconds: 10, Scripts: 1,
 					Memory: []Memory{{Resident: 10e6, Highest: 12e6}}, Median: 0.2, P99: 0.9,
-					Allocations: &Allocations{Add: 20, Claim: 10, Complete: 10},
+					Allocations: &Allocations{Add: 20, Claim: 10, Complete: 10, CompleteAndClaim: 15},
 				})
 			}
 		}
@@ -223,6 +223,7 @@ func TestTable(t *testing.T) {
 	for _, want := range []string{
 		"| Jobs a second, doing nothing, 1 at once | 1000 (1000 to 1000) | 1000 (1000 to 1000) | 1.00 (1.00 to 1.00) | not below Node | met |",
 		"| Allocations for each job in the store | 40.0 (40.0 to 40.0) |  |  | 45 or fewer | met |",
+		"| The same, completed with the claim of the next job | 35.0 (35.0 to 35.0) |  |  |  |  |",
 		"cannot be answered with 4 cores",
 	} {
 		if !strings.Contains(table, want) {

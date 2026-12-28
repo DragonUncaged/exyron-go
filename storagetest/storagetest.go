@@ -42,7 +42,7 @@ import (
 // a bubble of testing/synctest, which allows no subtests.
 //
 // What a store need not have is checked if it is there, and otherwise skipped with a message:
-// [exyron.Pauser], [exyron.Waiter], [exyron.JobWaiter] and [Spoiler].
+// [exyron.Pauser], [exyron.Waiter], [exyron.CompleteClaimer], [exyron.JobWaiter] and [Spoiler].
 func Run(t *testing.T, newStore func(t *testing.T) exyron.Storage) {
 	t.Helper()
 	for _, p := range promises() {
@@ -73,7 +73,8 @@ type promise struct {
 }
 
 func promises() []promise {
-	return slices.Concat(jobPromises(), claimPromises(), outcomePromises(), keeperPromises(), callPromises(), pausePromises(), waitPromises(), jobWaitPromises())
+	return slices.Concat(jobPromises(), claimPromises(), outcomePromises(), keeperPromises(), callPromises(), pausePromises(), waitPromises(),
+		chainPromises(), jobWaitPromises())
 }
 
 func (p promise) check(t testing.TB, store exyron.Storage, patience time.Duration) {

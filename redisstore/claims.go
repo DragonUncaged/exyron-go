@@ -17,7 +17,7 @@ import (
 	"github.com/DragonUncaged/exyron-go/internal/millis"
 )
 
-// What ackJob and nackJob answer. With any other answer they have changed nothing.
+// What ackJob, nackJob and ackAndClaim answer. With any other answer they have changed nothing.
 const (
 	applied = 1
 	// appliedBefore means that the job already shows the effect of this very call.
@@ -95,6 +95,82 @@ func (s *Store) Complete(ctx context.Context, claim exyron.Claim, result json.Ra
 		return fault.New(exyron.ErrClaimLost, "%q", id)
 	}
 	return nil
+}
+
+// CompleteAndClaim implements [exyron.CompleteClaimer].
+func (s *Store) CompleteAndClaim(ctx context.Context, claim exyron.Claim, result json.RawMessage, queue string) (*exyron.Claim, error) {
+	if err := exyron.CheckQueue(queue); err != nil {
+		return nil, err
+	}
+	if s.usable(ctx) != nil { // It may still complete, or knows the reason why not.
+		return nil, s.Complete(ctx, claim, result)
+	}
+	id := claim.Job.ID
+	if err := exyron.CheckResult(result); err != nil {
+		return nil, fmt.Errorf("job %q: %w", id, err)
+	}
+	keys := []string{s.jobKey(id), s.prefix, s.ready(queue), s.active(queue), s.jobPrefix(), s.priority(queue), s.paused()}
+	args := []string{claim.Token, timeText(), id, string(result), queue}
+	reply := s.ask(ctx, s.run(ctx, s.scripts.ackAndClaim, keys, args))
+	answer, next, err := readAckAndClaim(reply)
+	if err != nil {
+		answer, err = s.completeAfter(ctx, reply, err, keys[:2], args[:4])
+	}
+	if err != nil {
+		return nil, fmt.Errorf("redisstore: complete job %q: %w", id, err)
+	}
+	if answer != applied {
+		return nil, fault.New(exyron.ErrClaimLost, "%q", id)
+	}
+	if len(next) == 0 {
+		return nil, nil
+	}
+	// The job is completed, so whatever keeps the next one from the caller is no error of this call.
+	claims, _ := s.take(ctx, next)
+	if len(claims) == 0 {
+		return nil, nil
+	}
+	return &claims[0], nil
+}
+
+// readAckAndClaim returns the answer about the completion, and the next job as take needs it.
+func readAckAndClaim(reply rueidis.RedisResult) (answer int64, next []string, err error) {
+	parts, err := reply.ToArray()
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(parts) == 0 {
+		return 0, nil, errors.New("the script returned nothing")
+	}
+	if answer, err = parts[0].ToInt64(); err != nil {
+		return 0, nil, err
+	}
+	for _, part := range parts[1:] {
+		text, err := part.ToString()
+		if err != nil {
+			return 0, nil, err
+		}
+		next = append(next, text)
+	}
+	return answer, next, nil
+}
+
+// completeAfter runs ackJob after ackAndClaim has failed with cause, and returns applied if the job
+// is completed. Running ackAndClaim again could claim a second job. If Redis refused it, the reason
+// can be the next job, which must not keep this one from being completed.
+func (s *Store) completeAfter(ctx context.Context, failed rueidis.RedisResult, cause error, keys, args []string) (int64, error) {
+	unanswered := hasNoAnswer(failed)
+	if _, refused := rueidis.IsRedisErr(failed.Error()); !refused && !unanswered {
+		return 0, cause
+	}
+	answer, err := s.ask(ctx, s.run(ctx, s.scripts.ackJob, keys, args)).ToInt64()
+	if err != nil || answer != appliedBefore {
+		return answer, err
+	}
+	if unanswered {
+		return applied, nil // ackAndClaim did it. The job it may have claimed is recovered later.
+	}
+	return 0, cause // It is open which call completed the job. The record tells.
 }
 
 // Fail implements [exyron.Claimer].

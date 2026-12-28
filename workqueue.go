@@ -17,8 +17,10 @@ var errGoexit = errors.New("the handler ended its goroutine with runtime.Goexit,
 
 // workQueue is one queue of a session, with its slots.
 //
-// Each slot has a goroutine that runs one job after the other. When a handler goes on after the
-// end of its context, its goroutine is left behind with it, and another one takes the slot.
+// Each slot has a goroutine that runs one job after the other. While there are jobs, each comes with
+// the completion of the one before it, if the store can do that. claimJobs gets those for the slots
+// that are free. When a handler goes on after the end of its context, its goroutine is left behind
+// with it, and another one takes the slot.
 type workQueue struct {
 	session *session
 	name    string
@@ -221,15 +223,46 @@ func (q *workQueue) waitForSlots() int {
 	}
 }
 
-// accept takes over claimed jobs. They are confirmed from here on.
+// accept takes over claimed jobs.
 func (q *workQueue) accept(claims []Claim) {
 	list := make([]*attempt, len(claims))
-	var replaced []*attempt
 	for i, claim := range claims {
 		list[i] = newAttempt(q, claim)
 	}
+	if !q.hold(list, nil) {
+		q.handBack(list, false)
+		return
+	}
+	for _, a := range list {
+		q.offer(a)
+	}
+}
+
+// follow takes over the job that was claimed with the completion of another one, and gets its slot.
+// It never waits, and leaves nothing to do for the goroutine of the slot, which can end in OnEvent.
+func (q *workQueue) follow(completed *attempt, claim Claim) {
+	next := newAttempt(q, claim)
+	if !q.hold([]*attempt{next}, completed) {
+		q.session.spawn(func() { q.handBack([]*attempt{next}, false) })
+		return
+	}
+	select {
+	case q.ready <- next:
+	default: // It is full of jobs that were taken back before their turn.
+		q.session.spawn(func() { q.offer(next) })
+	}
+}
+
+// hold makes claimed jobs count as held, so that they are confirmed from here on. If they are for
+// the slot of a job that was completed, that one ends in the same step: a stop must not find the
+// queue idle in between. It returns false if the jobs have to go back.
+func (q *workQueue) hold(list []*attempt, completed *attempt) bool {
+	var replaced []*attempt
 	q.mu.Lock()
-	refused := q.paused || q.closed || q.left >= q.slots
+	if completed != nil {
+		q.drop(completed) // first, because the next job can have the same id
+	}
+	refused := !q.open()
 	for _, a := range list {
 		if refused {
 			a.state = ending
@@ -244,15 +277,17 @@ func (q *workQueue) accept(claims []Claim) {
 	for _, old := range replaced {
 		q.lose(old) // The store hands a job out again only after the claim before has ended.
 	}
-	if refused {
-		q.handBack(list, false)
-		return
-	}
-	for _, a := range list {
-		select {
-		case q.ready <- a:
-		case <-q.session.asking.Done(): // The stop gives it back.
-		}
+	return !refused
+}
+
+// open reports whether claimed jobs may start. q.mu must be held.
+func (q *workQueue) open() bool { return !q.paused && !q.closed && q.left < q.slots }
+
+// offer gives a job to the goroutines of the slots.
+func (q *workQueue) offer(a *attempt) {
+	select {
+	case q.ready <- a:
+	case <-q.session.asking.Done(): // The stop gives it back.
 	}
 }
 
@@ -388,9 +423,10 @@ func (q *workQueue) settle(a *attempt, result json.RawMessage, err error) Event 
 	s := q.session
 	if err == nil {
 		if err = CheckResult(result); err == nil {
-			err = s.insist("Complete", q.name, q.unlessStored(a, func(ctx context.Context) error {
-				return s.store.Complete(ctx, a.claim, result)
-			}))
+			var next *Claim
+			if next, err = q.complete(a, result); next != nil {
+				q.follow(a, *next)
+			}
 			if !errors.Is(err, ErrInvalidJob) {
 				return q.outcome(a, JobCompleted{a.JobInfo}, err)
 			}
@@ -411,6 +447,32 @@ func (q *workQueue) settle(a *attempt, result json.RawMessage, err error) Event 
 	return q.outcome(a, event, s.insist("Fail", q.name, q.unlessStored(a, func(ctx context.Context) error {
 		return s.store.Fail(ctx, a.claim, failure)
 	})))
+}
+
+// complete stores the result of a job. If it can, it also claims the next job for the same slot. It
+// does so only with the first try: when that one failed, it may have claimed a job already.
+func (q *workQueue) complete(a *attempt, result json.RawMessage) (next *Claim, err error) {
+	s := q.session
+	chain := s.chainer != nil && q.mayClaim()
+	err = s.insist("Complete", q.name, q.unlessStored(a, func(ctx context.Context) (err error) {
+		if !chain {
+			return s.store.Complete(ctx, a.claim, result)
+		}
+		chain = false
+		next, err = s.chainer.CompleteAndClaim(ctx, a.claim, result, q.name)
+		return err
+	}))
+	return next, err
+}
+
+// mayClaim reports whether a job that is claimed now could start.
+func (q *workQueue) mayClaim() bool {
+	if q.session.stopping() || q.session.isBroken() {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.open()
 }
 
 // decide asks the engine. The methods of an error can panic, for example those of a nil
@@ -582,16 +644,25 @@ func (q *workQueue) returnedLate() {
 // finish ends the worker's part in a job and frees its slot.
 func (q *workQueue) finish(a *attempt) {
 	q.mu.Lock()
-	if a.state != ended {
-		a.state = ended
-		q.busy--
-		if q.held[a.ID] == a {
-			delete(q.held, a.ID)
-		}
-	}
+	freed := q.drop(a)
 	q.mu.Unlock()
-	q.wake()
-	q.session.notify()
+	if freed {
+		q.wake()
+		q.session.notify()
+	}
+}
+
+// drop does the work of finish, and returns false if that was done before. q.mu must be held.
+func (q *workQueue) drop(a *attempt) bool {
+	if a.state == ended {
+		return false
+	}
+	a.state = ended
+	q.busy--
+	if q.held[a.ID] == a {
+		delete(q.held, a.ID)
+	}
+	return true
 }
 
 // takeWaiting takes all jobs that have not started. q.mu must be held.

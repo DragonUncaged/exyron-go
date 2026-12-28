@@ -60,7 +60,7 @@ var (
 // another major version, opening the store fails with an [ErrFormatMismatch]. If it becomes
 // one later, so do Enqueue, Claim, Recover, Promote, and the methods of [Pauser] and
 // [Waiter], while Complete, Fail, Release and Confirm still work for claims that were
-// made before.
+// made before. CompleteAndClaim of [CompleteClaimer] then completes, and claims nothing.
 type Storage interface {
 	Enqueuer
 	Claimer
@@ -250,6 +250,30 @@ type Waiter interface {
 	// returns neither at once. It waits until the context is over, and then returns the
 	// error of the context. A job that was taken by then is returned, without an error.
 	ClaimWait(ctx context.Context, queue string, limit int) ([]Claim, error)
+}
+
+// CompleteClaimer is for a [Storage] that can complete a job and claim the next one in a single
+// call, which saves a busy worker every second one. Find out with a type assertion whether a store
+// has it.
+type CompleteClaimer interface {
+	// CompleteAndClaim is Complete, followed by a Claim of one job from a queue, which need not be
+	// the one that the completed job was in. It returns the claim on that job, or nil if there is
+	// none.
+	//
+	// An error is about the completion, and is one that Complete returns too. No job comes with it.
+	// If the store refuses the completion, it claims nothing.
+	//
+	// That no job is ready or that the queue is paused is no error. A next job that cannot be read
+	// goes to the dead letters, as with Claim, and no other need be returned in its place. If the
+	// claim fails, but not the completion, there is no job and no error either.
+	//
+	// It returns an [ErrInvalidQueue] for a name that [CheckQueue] refuses, and then completes
+	// nothing.
+	//
+	// After an error that leaves the effect open, and also when the store had to find out by a
+	// second try that the job is completed, a job may be claimed that no caller knows of. Nobody
+	// confirms it, so Recover puts it back.
+	CompleteAndClaim(ctx context.Context, claim Claim, result json.RawMessage, queue string) (next *Claim, err error)
 }
 
 // JobWaiter is for a [Storage] that can wait for a job to end. [Task.Call] and [Task.Await] use it. With

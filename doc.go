@@ -15,7 +15,7 @@
 //   - the job itself: [Job], with the rules for what may be added ([Job.Validate] and
 //     [CheckQueue]);
 //   - [Storage], which says what a store of jobs has to do, with the optional parts
-//     [Pauser], [Waiter] and [JobWaiter];
+//     [Pauser], [Waiter], [CompleteClaimer] and [JobWaiter];
 //   - the package memstore, a store in memory for tests;
 //   - the package redisstore, a store in Redis, which is a module of its own;
 //   - the package storagetest, which checks a store of your own.
