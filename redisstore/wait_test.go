@@ -19,6 +19,7 @@ import (
 type waitingCall struct {
 	area
 	done   chan struct{}
+	cancel func() // set by popped
 	claims []exyron.Claim
 	err    error
 }
@@ -235,14 +236,14 @@ func TestServerWithoutUnblock(t *testing.T) {
 
 			call = a.wait(t.Context(), store, "work")
 			a.blocked(1)
-			call.gets(store, a.add(direct))
+			call.gets(direct, a.add(direct)) // Redis 7 does not let this user publish, as a script does then.
 
 			call = a.wait(t.Context(), store, "work")
 			a.blocked(1)
 			job := newJob()
 			job.Priority = 1
 			a.ok(direct.Enqueue(t.Context(), job))
-			call.gets(store, job)
+			call.gets(direct, job)
 
 			call = a.wait(t.Context(), store, "work")
 			a.blocked(1)
@@ -342,14 +343,17 @@ func TestCloseDuringWait(t *testing.T) {
 
 // popped starts a call and holds it up where Redis has popped the id of a job, and the call is about
 // to claim the job. release lets it go on.
-func (a area) popped(ctx context.Context, direct *Store) (store *Store, call *waitingCall, job *exyron.Job, release func()) {
+func (a area) popped(direct *Store) (store *Store, call *waitingCall, job *exyron.Job, release func()) {
 	a.Helper()
 	a.loadAll()
 	p := newProxy(a.T, a.url)
 	store = a.open(p.url)
 	arrived, release := p.hold(store.scripts.activateJob.sha)
 	a.Cleanup(release)
+	ctx, cancel := context.WithCancel(a.Context())
+	a.Cleanup(cancel)
 	call = a.wait(ctx, store, "work")
+	call.cancel = cancel
 	a.blocked(1)
 	job = a.add(direct)
 	select {
@@ -373,10 +377,8 @@ func (a area) back(direct *Store, job *exyron.Job) {
 
 func TestContextThatEndsAfterPop(t *testing.T) {
 	a := newArea(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	store, call, job, release := a.popped(ctx, a.open(""))
-	cancel()
+	store, call, job, release := a.popped(a.open(""))
+	call.cancel()
 	time.Sleep(20 * time.Millisecond)
 	release()
 	call.gets(store, job)
@@ -385,7 +387,7 @@ func TestContextThatEndsAfterPop(t *testing.T) {
 func TestCloseAfterPop(t *testing.T) {
 	a := newArea(t)
 	direct := a.open("")
-	store, call, job, release := a.popped(t.Context(), direct)
+	store, call, job, release := a.popped(direct)
 	closed := make(chan error, 1)
 	go func() { closed <- store.Close() }()
 	until(t, "the store closes", store.isClosed)
@@ -398,7 +400,7 @@ func TestCloseAfterPop(t *testing.T) {
 func TestFormatThatChangesAfterPop(t *testing.T) {
 	a := newArea(t)
 	direct := a.open("")
-	store, call, job, release := a.popped(t.Context(), direct)
+	store, call, job, release := a.popped(direct)
 	// The connection is held up, so the store cannot read this from Redis yet.
 	store.mu.Lock()
 	store.mismatch = exyron.ErrFormatMismatch
