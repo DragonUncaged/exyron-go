@@ -68,6 +68,7 @@ func chainBoth(c *check) {
 	for _, want := range []*exyron.Job{jobs[2], jobs[0], jobs[1]} {
 		before := time.Now().Truncate(time.Millisecond)
 		result := json.RawMessage(`{"for":"` + want.ID + `"}`)
+		active := c.read(want.ID)
 		next, err := chainer.CompleteAndClaim(c.ctx, claim, result, c.queue)
 		c.ok(err, "CompleteAndClaim")
 
@@ -89,10 +90,9 @@ func chainBoth(c *check) {
 		if at := next.Job.StartedAt; at.Before(before) || at.After(time.Now()) {
 			c.broken("StartedAt is %v, but the job was claimed after %v", at, before)
 		}
-		active := *want
 		active.Status, active.StartedAt = exyron.StatusActive, next.Job.StartedAt
-		if diff := differences(next.Job, &active); diff != "" {
-			c.broken("the claimed job differs from the one that was added in more than Status and StartedAt:\n%s", diff)
+		if diff := differences(next.Job, active); diff != "" {
+			c.broken("the claimed job differs from the one that waited in more than Status and StartedAt:\n%s", diff)
 		}
 		if diff := differences(c.read(want.ID), next.Job); diff != "" {
 			c.broken("the job in the store differs from the one in the claim:\n%s", diff)
