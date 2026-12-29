@@ -1,0 +1,380 @@
+package rpc
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
+	"google.golang.org/grpc/status"
+
+	"github.com/DragonUncaged/exyron-go"
+	"github.com/DragonUncaged/exyron-go/rpc/queuev1"
+)
+
+// The defaults of a [Config].
+const (
+	// DefaultMaxMessageBytes is the largest request that a server takes unless its Config says
+	// otherwise: 4 MiB, which is what gRPC takes by itself.
+	DefaultMaxMessageBytes = 4 << 20
+	// DefaultMaxBatchJobs is how many jobs one EnqueueBatch may have unless the Config says
+	// otherwise.
+	DefaultMaxBatchJobs = 1000
+	// DefaultMaxWaitingCalls is how many calls may wait for jobs at once unless the Config says
+	// otherwise.
+	DefaultMaxWaitingCalls = 1000
+	// DefaultStopTimeout is how long a server that stops lets its calls end unless the Config
+	// says otherwise.
+	DefaultStopTimeout = 5 * time.Second
+)
+
+// Config says how a [Server] works. Only Authenticate has to be set.
+type Config struct {
+	// Authenticate decides who a caller is, for every call. It has to be set: a server does not
+	// run without sign-in. See [Authenticator], and [Tokens] for one that is ready to use.
+	Authenticate Authenticator
+
+	// TLS makes the server speak TLS, which every server that is reached over a network
+	// should. It needs a certificate: in Certificates, or from GetCertificate or
+	// GetConfigForClient. The server takes TLS 1.2 and later unless MinVersion says otherwise.
+	//
+	// For mutual TLS, set ClientAuth to tls.RequireAndVerifyClientCert and ClientCAs to those
+	// who sign the certificates of the callers. [ClientCertificate] then gives the Authenticator
+	// the certificate of the caller.
+	//
+	// Without TLS, everything goes over the wire as it is, the tokens of the callers
+	// included, and the server listens only where no other machine reaches it: see
+	// InsecureAllowRemote.
+	TLS *tls.Config
+
+	// InsecureAllowRemote lets a server without TLS listen on an address that other machines
+	// reach. Without it, such a server runs only on a loopback address, like 127.0.0.1 or
+	// [::1], or on a Unix socket, and [Server.Run] returns an error for any other listener.
+	//
+	// Set it only if something in front of the server does the encryption, like a proxy or
+	// a service mesh, and nothing else reaches the port.
+	InsecureAllowRemote bool
+
+	// MaxMessageBytes is the largest request that the server takes. A larger one is refused with
+	// RESOURCE_EXHAUSTED before it is read in full. Zero means [DefaultMaxMessageBytes].
+	//
+	// A caller is signed in after its request is read, so one that the server does not know can
+	// make it read this much for each call.
+	MaxMessageBytes int
+
+	// MaxBatchJobs is how many jobs one EnqueueBatch may have. Zero means
+	// [DefaultMaxBatchJobs].
+	MaxBatchJobs int
+
+	// MaxWaitingCalls is how many calls may wait for jobs at the same time, with Call and
+	// AwaitJob. One more is refused with RESOURCE_EXHAUSTED, and a Call then adds no job. Zero
+	// means [DefaultMaxWaitingCalls].
+	//
+	// A call that waits holds a goroutine and its request. With a store that is no
+	// [exyron.JobWaiter], it also reads its job once a second.
+	MaxWaitingCalls int
+
+	// StopTimeout is how long [Server.Run] lets the calls end after its context is over. Calls
+	// that still run then are cut off. Zero means [DefaultStopTimeout].
+	StopTimeout time.Duration
+
+	// Reflection turns on the reflection service of gRPC, with which tools like grpcurl list the
+	// methods and read the definition. It is off unless this is set, and it needs the sign-in
+	// like every other call.
+	Reflection bool
+
+	// Options are passed on to the gRPC server, for what this Config has no field for: keepalive,
+	// a limit for the streams of a connection, a stats handler, interceptors.
+	//
+	// Add interceptors with grpc.ChainUnaryInterceptor and grpc.ChainStreamInterceptor. They run
+	// after the sign-in, so [IdentityFromContext] tells them who calls. The single places of
+	// grpc.UnaryInterceptor and grpc.StreamInterceptor are taken by the sign-in, which has to
+	// come first, and [NewServer] returns an error if an option fills one.
+	//
+	// What the server sets itself comes last and wins: the size of a request, and the
+	// credentials. So credentials among the options are not used. Set TLS above.
+	Options []grpc.ServerOption
+
+	// OnError is told about the errors of the store that a caller is not shown: the caller gets
+	// UNAVAILABLE with a fixed text, and this function the error. It is called by the goroutine
+	// of the call, so it should not take long. ctx is that of the call, and [IdentityFromContext]
+	// and grpc.Method tell who called what. It may be nil.
+	OnError func(ctx context.Context, err error)
+}
+
+// Server serves the ClientService of the definition exyron.queue.v1 over gRPC, on top of an
+// [exyron.Client]. A program in any language adds jobs through it, calls a job and waits for
+// the result, waits for a job that exists, and reads a job. Workers that run the jobs still
+// have to be Go or Node programs that reach the store themselves.
+//
+// It serves the health service of gRPC too, and reflection if the [Config] turns it on.
+type Server struct {
+	config  Config // with the defaults filled in
+	grpc    *grpc.Server
+	health  *health.Server
+	waiting *calls // the calls that wait for a job
+	streams *calls // the streams, which are those of health and of reflection
+	started atomic.Bool
+}
+
+// NewServer returns a server for a client. It does not listen yet, and it does not use the
+// store. The client and its store still belong to the caller, who closes the store after
+// [Server.Run] has returned.
+//
+// It returns an error if the client is nil, if there is no Authenticate, if a limit is
+// negative, if the TLS has no certificate, or if an option cannot be used.
+func NewServer(client *exyron.Client, config Config) (*Server, error) {
+	switch {
+	case client == nil:
+		return nil, errors.New("a server needs a client")
+	case config.Authenticate == nil:
+		return nil, errors.New("a server needs Authenticate: it does not run without sign-in")
+	case config.MaxMessageBytes < 0, config.MaxBatchJobs < 0, config.MaxWaitingCalls < 0, config.StopTimeout < 0:
+		return nil, errors.New("a limit of the server is negative")
+	case config.TLS != nil && len(config.TLS.Certificates) == 0 && config.TLS.GetCertificate == nil && config.TLS.GetConfigForClient == nil:
+		return nil, errors.New("the TLS of the server has no certificate")
+	}
+	if config.MaxMessageBytes == 0 {
+		config.MaxMessageBytes = DefaultMaxMessageBytes
+	}
+	if config.MaxBatchJobs == 0 {
+		config.MaxBatchJobs = DefaultMaxBatchJobs
+	}
+	if config.MaxWaitingCalls == 0 {
+		config.MaxWaitingCalls = DefaultMaxWaitingCalls
+	}
+	if config.StopTimeout == 0 {
+		config.StopTimeout = DefaultStopTimeout
+	}
+	s := &Server{
+		config:  config,
+		health:  health.NewServer(),
+		waiting: newCalls(config.MaxWaitingCalls),
+		streams: newCalls(0),
+	}
+	transport := insecure.NewCredentials()
+	if config.TLS != nil {
+		transport = credentials.NewTLS(config.TLS)
+	}
+	options := append([]grpc.ServerOption{}, config.Options...)
+	options = append(options,
+		grpc.MaxRecvMsgSize(config.MaxMessageBytes),
+		grpc.Creds(transport),
+		grpc.UnaryInterceptor(s.unary),
+		grpc.StreamInterceptor(s.stream),
+		grpc.UnknownServiceHandler(unknown),
+	)
+	made, err := newGRPC(options)
+	if err != nil {
+		return nil, err
+	}
+	s.grpc = made
+	queuev1.RegisterClientServiceServer(s.grpc, &service{
+		client:   client,
+		waiting:  s.waiting,
+		maxBatch: config.MaxBatchJobs,
+		onError:  config.OnError,
+	})
+	grpc_health_v1.RegisterHealthServer(s.grpc, s.health)
+	s.health.SetServingStatus(queuev1.ClientService_ServiceDesc.ServiceName, grpc_health_v1.HealthCheckResponse_SERVING)
+	if config.Reflection {
+		reflection.Register(s.grpc)
+	}
+	return s, nil
+}
+
+// newGRPC makes the gRPC server. gRPC panics if two options fill the place of the one
+// interceptor, which is how the server learns that an option of the Config took it.
+func newGRPC(options []grpc.ServerOption) (made *grpc.Server, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			made, err = nil, fmt.Errorf("the options of the server cannot be used: %v; "+
+				"add interceptors with grpc.ChainUnaryInterceptor and grpc.ChainStreamInterceptor", r)
+		}
+	}()
+	return grpc.NewServer(options...), nil
+}
+
+// ListenAndRun listens on a TCP address, like "127.0.0.1:50051", and runs the server there
+// until ctx is over. See [Server.Run].
+func (s *Server) ListenAndRun(ctx context.Context, address string) error {
+	var listen net.ListenConfig
+	listener, err := listen.Listen(ctx, "tcp", address)
+	if err != nil {
+		return fmt.Errorf("listen on %q: %w", address, err)
+	}
+	return s.Run(ctx, listener)
+}
+
+// Run serves the calls that come in through the listener until ctx is over, and then stops. It
+// closes the listener in every case.
+//
+// # Stopping
+//
+//  1. It takes no more connections, and the health service says NOT_SERVING.
+//  2. Calls that wait for a job end with UNAVAILABLE, and their ErrorDetail has the reason
+//     ERROR_REASON_SERVER_STOPPING and the ID of the job. A caller goes on with AwaitJob at
+//     another server of the same store. No job is lost or changed: a job that a Call has added
+//     stays where it is, and its worker goes on.
+//  3. All other calls run to their end, for up to StopTimeout. Those that still run then are cut
+//     off, and Run returns an error.
+//
+// It returns nil after a stop in which every call came to its end. A server runs once: Run
+// returns an error at once if it was called before.
+//
+// It returns an error at once, and serves nothing, for a listener that other machines reach if
+// the server has no TLS, unless the [Config] has InsecureAllowRemote.
+func (s *Server) Run(ctx context.Context, listener net.Listener) error {
+	if listener == nil {
+		return errors.New("the server needs a listener")
+	}
+	if s.started.Swap(true) {
+		_ = listener.Close()
+		return errors.New("the server was started before; make a new one")
+	}
+	if s.config.TLS == nil && !s.config.InsecureAllowRemote {
+		if err := checkLocal(listener.Addr()); err != nil {
+			s.grpc.Stop()
+			_ = listener.Close()
+			return err
+		}
+	}
+	served := make(chan error, 1)
+	go func() { served <- s.grpc.Serve(listener) }()
+	var failed error
+	serving := true
+	select {
+	case failed = <-served:
+		serving = false
+	case <-ctx.Done():
+	}
+	cut := s.stop()
+	if serving {
+		// After a stop gRPC returns nil, or ErrServerStopped if the stop came before it had begun.
+		if err := <-served; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			failed = err
+		}
+	}
+	switch {
+	case failed != nil:
+		return fmt.Errorf("serve: %w", failed)
+	case cut:
+		return fmt.Errorf("calls still ran %v after the server was told to stop, and were cut off", s.config.StopTimeout)
+	}
+	return nil
+}
+
+// stop ends the server, and reports whether it had to cut calls off.
+func (s *Server) stop() (cut bool) {
+	s.health.Shutdown()
+	graceful := make(chan struct{})
+	go func() {
+		defer close(graceful)
+		s.grpc.GracefulStop()
+	}()
+	s.waiting.stop()
+	s.streams.stop()
+	timeout := time.NewTimer(s.config.StopTimeout)
+	defer timeout.Stop()
+	select {
+	case <-graceful:
+		return false
+	case <-timeout.C:
+	}
+	s.grpc.Stop()
+	// The calls have lost their connections now. One more second lets them notice, so that
+	// none uses the store after Run has returned unless it does not look at its context.
+	again := time.NewTimer(time.Second)
+	defer again.Stop()
+	select {
+	case <-graceful:
+	case <-again.C:
+	}
+	return true
+}
+
+// checkLocal returns an error for an address that other machines can reach.
+func checkLocal(address net.Addr) error {
+	switch a := address.(type) {
+	case *net.TCPAddr:
+		if a.IP.IsLoopback() {
+			return nil
+		}
+	case *net.UnixAddr:
+		return nil
+	}
+	return fmt.Errorf("the server has no TLS, and its listener is on %v, which is no loopback address and no Unix socket: "+
+		"everything, the tokens of the callers included, would go over the network as it is; "+
+		"set TLS in the Config, or InsecureAllowRemote if something in front of the server does the encryption", address)
+}
+
+// signIn asks the Authenticator who makes a call, and returns the context that has the answer.
+func (s *Server) signIn(ctx context.Context, method string) (context.Context, error) {
+	identity, err := s.config.Authenticate(ctx, method)
+	if err != nil {
+		if chosen, ok := status.FromError(err); ok && chosen.Code() != codes.OK {
+			return nil, chosen.Err()
+		}
+		return nil, notSignedIn()
+	}
+	return withIdentity(ctx, identity), nil
+}
+
+// unary runs around every call with one request and one response, before any other interceptor.
+func (s *Server) unary(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	ctx, err := s.signIn(ctx, info.FullMethod)
+	if err != nil {
+		return nil, err
+	}
+	return handler(ctx, request)
+}
+
+// stream runs around every call that is a stream, before any other interceptor. The service of
+// this package has none, but health has one, and reflection, and a stream would keep the server
+// from stopping. So the server ends them when it stops.
+func (s *Server) stream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	ctx, err := s.signIn(stream.Context(), info.FullMethod)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	leave, err := s.streams.enter(cancel)
+	if err != nil {
+		return stopping()
+	}
+	defer leave()
+	err = handler(srv, &signedIn{ServerStream: stream, ctx: ctx})
+	if err != nil && errors.Is(context.Cause(ctx), errStopping) {
+		return stopping()
+	}
+	return err
+}
+
+// signedIn is a stream whose context has the caller, and ends when the server stops.
+type signedIn struct {
+	grpc.ServerStream
+
+	ctx context.Context // gRPC asks a stream for its context, so the stream has to hold it
+}
+
+// Context returns the context of the stream.
+func (s *signedIn) Context() context.Context { return s.ctx }
+
+// unknown answers a call of a method that the server does not have. Without it, gRPC would
+// answer such a call before the sign-in, and a caller that the server does not know could find
+// out which services it has.
+func unknown(_ any, stream grpc.ServerStream) error {
+	method, _ := grpc.Method(stream.Context())
+	return status.Errorf(codes.Unimplemented, "the server has no method %s", method)
+}

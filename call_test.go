@@ -212,6 +212,39 @@ func TestAwaitErrors(t *testing.T) {
 	})
 }
 
+func TestClientAwait(t *testing.T) {
+	eachWay(t, exyron.WorkerConfig{}, func(b *bench, client *exyron.Client) {
+		if _, err := client.Await(b.Context(), "none"); !errors.Is(err, exyron.ErrJobNotFound) {
+			b.Errorf("for an unknown id the error is %v", err)
+		}
+		b.handle("work", func(_ context.Context, job *exyron.Job) (json.RawMessage, error) {
+			if string(job.Payload) == "null" {
+				return nil, exyron.Permanent(errors.New("no input"))
+			}
+			return job.Payload, nil
+		})
+		ids := b.add(nil, func(job *exyron.Job) { job.Payload = json.RawMessage(`"in"`) })
+		ctx, cancel := context.WithTimeout(b.Context(), time.Minute)
+		defer cancel()
+		if _, err := client.Await(ctx, ids[0]); !errors.Is(err, context.DeadlineExceeded) || time.Since(b.store.began) != time.Minute {
+			b.Errorf("without a worker, after %v the error is %v", time.Since(b.store.began), err)
+		}
+
+		b.start()
+		dead, err := client.Await(b.Context(), ids[0])
+		if err != nil || dead.Status != exyron.StatusDead || dead.Error == nil || dead.Error.Message != "no input" {
+			b.Errorf("for a job that was given up, Await returned %+v, %v", dead, err)
+		}
+		for range 2 { // The second time it has ended already.
+			done, err := client.Await(b.Context(), ids[1])
+			if err != nil || done.ID != ids[1] || done.Status != exyron.StatusCompleted || string(done.Result) != `"in"` {
+				b.Errorf("for a completed job, Await returned %+v, %v", done, err)
+			}
+		}
+		b.clean()
+	})
+}
+
 func TestAwaitWhileTheStoreIsDown(t *testing.T) {
 	with(t, waits, exyron.WorkerConfig{}, func(b *bench) {
 		client := newClient(b.T, polled{b.store})

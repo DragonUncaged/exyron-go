@@ -58,7 +58,8 @@ func main() {
 This is early work and nothing is released. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
 
 - **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
-- Tools for the dead letters, repeated jobs, and gRPC.
+- **Workers in other languages.** A program in any language can add jobs and wait for their results over gRPC, see [Other languages](#other-languages). Running jobs still takes a worker in Go or in Node: the gRPC service for workers is missing.
+- Tools for the dead letters, and repeated jobs.
 
 ## Adding jobs
 
@@ -99,6 +100,8 @@ What it promises, and what not:
 - **It never adds a second job.** If a connection breaks while the job is added, the `CallError` says so with `Added` false. Pass its `Job` to `client.Enqueue`, as above, and then use `Await`.
 - **Give it a `ctx` that ends.** While the store cannot be reached, it goes on trying.
 - **A handler cannot call a job of the queue it works for.** It would keep a slot that the other job may need, and if all slots wait, nothing goes on. `Call` returns an error then. If you know that a slot stays free, use `Enqueue` and `Await`.
+
+`client.Await(ctx, id)` waits for a job of any task and returns the job itself, with its status, its result and its error. Use it where the task is not known, or to see more than the result.
 
 ## Running jobs
 
@@ -142,6 +145,31 @@ func TestStore(t *testing.T) {
 }
 ```
 
+## Other languages
+
+The module `rpc` is a gRPC server on top of a client of this library. Through it a program in any language adds one job or several, calls a job and waits for its result, waits for a job that was added before, and reads a job. The definition of the service is [rpc/proto/exyron/queue/v1/queue.proto](rpc/proto/exyron/queue/v1/queue.proto), from which the tools of each language generate a client.
+
+```go
+server, err := rpc.NewServer(client, rpc.Config{
+	Authenticate: rpc.Tokens(map[string]rpc.Identity{
+		os.Getenv("SHOP_TOKEN"): {Name: "shop", Queues: []string{"mail"}, CanEnqueue: true},
+	}),
+	TLS: tlsConfig,
+})
+if err != nil {
+	log.Fatal(err)
+}
+log.Fatal(server.ListenAndRun(ctx, ":50051"))
+```
+
+- **It does not run without sign-in.** A function of yours says who a caller is, which queues it may use and whether it may add jobs. `rpc.Tokens` does that for callers with a token each. A caller that reads or awaits a job in a queue that it may not use is told that there is no such job.
+- **Without TLS it runs only on a loopback address or a Unix socket**, unless you say that something in front of it does the encryption.
+- **It limits** the size of a request, the jobs of one batch, and the calls that wait at the same time.
+- **A status says what happened in a form for programs**, not only as text: which field of a job was refused, that an id is taken, the stored error of a job that failed.
+- **When it stops, calls that wait are told to ask another server**, and no job is lost.
+
+[rpc/README.md](rpc/README.md) has the table of statuses and the rules for sign-in and TLS. It is a module of its own, so that only programs that use it need gRPC. The jobs are run by workers in Go or in Node. A caller in another language has not been tested yet.
+
 ## Speed and memory
 
 On a machine with 4 cores as Linux counts them, of which Redis had one and the workers two, a worker needed 10.2 MB while it waited for jobs and at most 16.3 MB with 100 at once, where the Node version needed 80.7 and 266 MB. With a handler that does nothing it did 6,260 jobs a second against 6,489 of Node with 1 at once, 27,367 against 24,825 with 10, and 32,619 against 30,817 with 100. So it met the target of being level with Node with 10 and with 100 at once, and missed it with 1, by 4% here and by 8% on another machine. With a handler that hashes 1 MB it did 10% more jobs than two Node processes on the same two cores. Until now the workers could use the thread beside Redis on the same core of the processor in this measurement, which slowed Redis down more for the Go version than for Node: measured both ways in one run, the Go version did 0.98, 0.78 and 1.04 of Node's jobs with 1, 10 and 100 at once that way, and 0.95, 1.09 and 1.03 with that thread idle. [bench](bench/README.md) has all numbers and targets, and says how they were measured and why that changed.
@@ -163,6 +191,8 @@ The tests of `redisstore` are skipped unless `EXYRON_REDIS_URL` names a Redis th
 ```sh
 EXYRON_REDIS_URL=redis://localhost:6390 go -C redisstore test -race ./...
 ```
+
+The tests of `rpc` need no database either. They run a server and its callers in one process: `go -C rpc test -race ./...`
 
 The test of Go and Node on one queue is in `internal/interop` and takes about two minutes, because a job of a killed program is free only after one, and another job has to run for longer than that. It needs `node`, and in `EXYRON_NODE_PROJECT` the absolute path of a checkout of the [Node project](https://github.com/DragonUncaged/exyron) in which the packages `core` and `backend-redis` are built. Without that variable it is skipped. The workflow has the commit that it runs with.
 
