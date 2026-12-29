@@ -180,10 +180,10 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 	}
 	s.grpc = made
 	queuev1.RegisterClientServiceServer(s.grpc, &service{
+		reporter: reporter{onError: config.OnError},
 		client:   client,
 		waiting:  s.waiting,
 		maxBatch: config.MaxBatchJobs,
-		onError:  config.OnError,
 	})
 	grpc_health_v1.RegisterHealthServer(s.grpc, s.health)
 	s.health.SetServingStatus(queuev1.ClientService_ServiceDesc.ServiceName, grpc_health_v1.HealthCheckResponse_SERVING)

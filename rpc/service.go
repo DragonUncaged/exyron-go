@@ -20,11 +20,11 @@ import (
 // here must not compile.
 type service struct {
 	queuev1.UnsafeClientServiceServer
+	reporter
 
 	client   *exyron.Client
 	waiting  *calls // the calls that wait for a job
 	maxBatch int
-	onError  func(ctx context.Context, err error)
 }
 
 // caller returns who makes the call. Every method starts with it, or with adder. The server
