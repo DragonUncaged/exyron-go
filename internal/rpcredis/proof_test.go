@@ -18,7 +18,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestProofThatTheTestsRan(t *testing.T) {
-	if strings.HasPrefix(runtime.Version(), "go1.26") {
+	if strings.HasPrefix(runtime.Version(), "go1.27") {
 		t.Fatal("this failure is deliberate: with it the log lists every test of this package")
 	}
 }
