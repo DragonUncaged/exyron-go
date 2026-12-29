@@ -16,7 +16,7 @@ func keeping(t *testing.T, change func(*keeper)) (*keeper, *memstore.Store, *rep
 	leaks(t)
 	store := memstore.New()
 	seen := &reported{}
-	k := newKeeper(store, seen.add)
+	k := newKeeper(store, seen.add, DefaultMaxWorkerQueues)
 	k.promoteEvery, k.recoverEvery, k.recoverAfter = 20*time.Millisecond, 20*time.Millisecond, 500*time.Millisecond
 	if change != nil {
 		change(k)
@@ -142,6 +142,23 @@ func TestKeeperForgets(t *testing.T) {
 	k.mu.Unlock()
 	if !still {
 		t.Error("the keeper forgot the queue that workers call for")
+	}
+}
+
+// The keeper looks after no more queues than it may, and goes on with those that it has.
+func TestKeeperLimit(t *testing.T) {
+	k, _, _ := keeping(t, func(k *keeper) { k.limit = 2 })
+	if !k.keep("mail") || !k.keep("bills") {
+		t.Fatal("the keeper did not take two queues, though it may look after two")
+	}
+	if k.keep("news") {
+		t.Error("the keeper took a third queue, though it may look after two")
+	}
+	if !k.keep("mail") || !k.keep("bills") {
+		t.Error("at its limit the keeper refused a queue that it looks after")
+	}
+	if k.count() != 2 {
+		t.Errorf("the keeper looks after %d queues, want two", k.count())
 	}
 }
 

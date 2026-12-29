@@ -95,6 +95,11 @@ service WorkerService {
   // returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_WAITING and claims nothing. When the
   // server stops, a call that waits returns UNAVAILABLE with ERROR_REASON_SERVER_STOPPING, unless
   // it has claimed jobs by then, which it returns.
+  //
+  // The server puts back the jobs of workers that are gone for a limited number of queues, which
+  // is 1000 unless it is set up otherwise. It learns of a queue from the calls of workers and
+  // lets go of it five minutes after the last one. At that limit a call for one more queue
+  // returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_QUEUES and claims nothing.
   rpc FetchJobs(FetchJobsRequest) returns (FetchJobsResponse);
 
   // RenewJobs tells the server that the caller is alive and still works on these claims, and
@@ -103,6 +108,9 @@ service WorkerService {
   //
   // A claim that is lost stays lost. Stop the run of its job: its outcome will not be stored,
   // and another worker may run the job already.
+  //
+  // The limit on the queues that the server looks after, see FetchJobs, refuses no RenewJobs and
+  // no FinishJob.
   rpc RenewJobs(RenewJobsRequest) returns (RenewJobsResponse);
 
   // FinishJob ends a claim with what happened in the run: it succeeded, it failed, or the job is
@@ -458,6 +466,12 @@ enum ErrorReason {
   // ERROR_REASON_WORKERS_NOT_SERVED comes with UNIMPLEMENTED: this server is not set up for
   // programs that run jobs, so it serves no method of WorkerService.
   ERROR_REASON_WORKERS_NOT_SERVED = 14;
+
+  // ERROR_REASON_TOO_MANY_QUEUES comes with RESOURCE_EXHAUSTED: a FetchJobs names a queue that
+  // the server does not look after yet, while it looks after as many queues for workers as it
+  // may. No job was claimed. Ask another server of the same store, or ask again later: the
+  // server lets go of a queue five minutes after the last call of a worker for it.
+  ERROR_REASON_TOO_MANY_QUEUES = 15;
 }
 
 // EnqueueRequest is the request of Enqueue.

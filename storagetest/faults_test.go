@@ -495,6 +495,18 @@ func faults() map[string]map[string]func(*broken) {
 				}
 			},
 		},
+		"Token/wrong queue": {
+			"confirms a claim whatever queue it names": func(b *broken) {
+				b.confirm = func(ctx context.Context, claims []exyron.Claim) ([]string, error) {
+					return b.Store.Confirm(ctx, inOwnQueues(ctx, b, claims))
+				}
+			},
+			"releases a claim whatever queue it names": func(b *broken) {
+				b.release = func(ctx context.Context, claims []exyron.Claim, count bool) ([]string, error) {
+					return b.Store.Release(ctx, inOwnQueues(ctx, b, claims), count)
+				}
+			},
+		},
 		"Token/one outcome": {
 			"looks first and writes later": func(b *broken) {
 				b.fail = func(ctx context.Context, claim exyron.Claim, failure exyron.Failure) error {
@@ -1197,6 +1209,19 @@ func idAsToken(b *broken) {
 	b.release = func(ctx context.Context, claims []exyron.Claim, _ bool) ([]string, error) {
 		return b.Store.Recover(ctx, claims[0].Job.Queue, 0)
 	}
+}
+
+// inOwnQueues returns claims with the queue that each job is in, whatever queue they named.
+func inOwnQueues(ctx context.Context, b *broken, claims []exyron.Claim) []exyron.Claim {
+	own := slices.Clone(claims)
+	for i, claim := range own {
+		if stored, err := b.Store.Job(ctx, claim.Job.ID); err == nil {
+			job := *claim.Job
+			job.Queue = stored.Queue
+			own[i].Job = &job
+		}
+	}
+	return own
 }
 
 // completeWaiting looks at the token and not at the status.

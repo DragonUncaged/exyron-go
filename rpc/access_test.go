@@ -242,7 +242,7 @@ func TestNoMethodWithoutACaller(t *testing.T) {
 
 	seen := &watched{Storage: store}
 	w := &workers{
-		store: seen, keeper: newKeeper(seen, func(context.Context, error) {}),
+		store: seen, keeper: newKeeper(seen, func(context.Context, error) {}, DefaultMaxWorkerQueues),
 		fetching: newCalls(0), waits: &pending{}, maxJobs: 10, maxWait: time.Second, maxRenew: 10,
 	}
 	for _, method := range queuev1.WorkerService_ServiceDesc.Methods {

@@ -100,6 +100,13 @@ A worker of the library keeps its queues moving. A worker that only makes calls 
 - **It moves the jobs whose time has come to their queues**, once a second or sooner: jobs that were added for later, and jobs that wait for another run. That is one call for all queues of the store.
 - **It puts back the jobs whose claims nobody renewed**, every 30 seconds, for each queue that workers call it for. It learns of a queue from their calls: a `FetchJobs` for it, or a claim on one of its jobs in `RenewJobs` or `FinishJob`. Five minutes after the last such call it stops, and the first `FetchJobs` that comes later puts the jobs back at once.
 
+**It looks after a limited number of queues**, `MaxWorkerQueues`, which is 1000 unless the `Config` says otherwise. Each queue costs the store one call every 30 seconds, and a caller that may run the jobs of every queue can name as many queues as it likes. At the limit:
+
+- A `FetchJobs` for one more queue is refused with `RESOURCE_EXHAUSTED` and `ERROR_REASON_TOO_MANY_QUEUES`, before it claims anything. It would hand out jobs that the server does not put back when their worker is gone.
+- A queue that the server looks after already goes on as before.
+- `RenewJobs` and `FinishJob` are never refused for this: the job exists, and its worker has to be able to keep it and to end it. A claim on a job of one more queue is renewed and ended as always. The server just does not begin to look after that queue. If the worker of such a job goes away, the job is put back by another program that works for the queue, or by this server once it has room and a worker fetches from the queue.
+- There is room again when the server lets go of a queue, five minutes after the last call for it. That can take up to half a minute longer, until the server next puts jobs back.
+
 Why from the calls: a store cannot list its queues, and the server cannot know which queues other programs look after. A queue that only Go or Node workers work for is looked after by those.
 
 ### What is missing for workers
@@ -130,7 +137,7 @@ The zero value may do nothing. The rules, which hold for every method and are te
 - `Enqueue`, `EnqueueBatch` and `Call` need `CanEnqueue` and the queue of every job. Otherwise they return `PERMISSION_DENIED` and add nothing.
 - `AwaitJob` and `GetJob` need the queue of the job. **A job in another queue looks exactly like a job that does not exist:** `NOT_FOUND`, with the same text and detail. If it were `PERMISSION_DENIED`, a caller could find out by reading which ids are taken, and so whether another program has a certain job.
 - `FetchJobs`, `RenewJobs` and `FinishJob` need `CanWork` and the queue of every job and claim. Otherwise they return `PERMISSION_DENIED`, and nothing is claimed, renewed or stored. `CanWork` and `CanEnqueue` are separate: a caller that only adds jobs cannot take any, and a worker adds none.
-- **A claim names its queue, and the server checks that against the stored job.** A claim that names another queue than the one its job is in counts as lost, and so does a claim with the token of another job, or for a job that does not exist. So a worker cannot renew or end a job of a queue that it may not use, and it cannot learn whether such a job exists. The server reads the job for this and does not leave it to the store: a store takes the queue of a claim as it is given.
+- **A claim names its queue, and the server checks that against the stored job.** A claim that names another queue than the one its job is in counts as lost, and so does a claim with the token of another job, or for a job that does not exist. So a worker cannot renew or end a job of a queue that it may not use, and it cannot learn whether such a job exists. The server reads the job for this and does not leave it to the store. It needs the job anyway, to decide what becomes of it after a failure, and the store can be one that does not know such a claim. The two stores of this library do: `Confirm` and `Release` take a claim that names another queue than the one its job is in for a claim that the caller does not have.
 
 **A caller that may add jobs can still learn that an id is taken.** All queues of a store share their ids. So `Enqueue`, `EnqueueBatch` and `Call` return `ALREADY_EXISTS` for an id that a job has in any queue, also in one that this caller may not use. It learns nothing else about that job. Where it matters that others cannot learn of a job, add it without an id, so that one is made for it, or give it an id that cannot be guessed.
 
@@ -160,6 +167,7 @@ Credentials that are passed in `Options` are not used: the server would not know
 | `MaxFetchWait` | 30 seconds | a `FetchJobs` that asks for longer waits this long |
 | `MaxWaitingFetches` | 1000 | `RESOURCE_EXHAUSTED`, `ERROR_REASON_TOO_MANY_WAITING`; nothing is claimed |
 | `MaxRenewClaims` | 1000 | `RESOURCE_EXHAUSTED`, `ERROR_REASON_BATCH_TOO_LARGE`; nothing is renewed |
+| `MaxWorkerQueues` | 1000 | a `FetchJobs` for one more queue gets `RESOURCE_EXHAUSTED`, `ERROR_REASON_TOO_MANY_QUEUES`; nothing is claimed. `RenewJobs` and `FinishJob` are not refused |
 
 A call that waits holds one goroutine of gRPC, its request, and a place in a map. When its caller leaves, all of that is freed. In a test with 500 calls that wait for one job, each call took one goroutine at the server and one at the caller, and 7 to 8 kB of heap for both sides together, with the race detector on.
 
@@ -171,7 +179,9 @@ A `FetchJobs` that waits holds one goroutine. With a store that can wait for job
 
 All jobs of one `FetchJobs` come in one response, with their payloads. A caller takes no response that is larger than its own limit, which is 4 MiB in most libraries of gRPC, and the jobs of a response that it does not take stay claimed for a minute. So a worker with large payloads asks for few jobs at once.
 
-`RenewJobs` reads the job of each claim, to check its queue, and then confirms all claims with one call. So a renewal costs the store one read for each claim and one call more.
+`RenewJobs` reads the job of each claim, to check its queue, and then confirms all claims with one call. So a renewal costs the store one read for each claim and one call more. The store for Redis checks the queues again in that call, which is one more round trip for all claims together.
+
+`MaxWorkerQueues` limits for how many queues the server puts back the jobs of workers that are gone, see [What the server does for workers](#what-the-server-does-for-workers).
 
 Other settings of gRPC, like keepalive or a limit for the streams of one connection, go in `Options`.
 
@@ -194,6 +204,7 @@ Every status that the service makes has one detail, an `ErrorDetail` of the defi
 | The caller may not add jobs or may not run jobs, or not in this queue | `PERMISSION_DENIED` | `NOT_ALLOWED` | | Nothing was added, claimed, renewed or stored. |
 | More jobs, or more claims, than one call may have | `RESOURCE_EXHAUSTED` | `BATCH_TOO_LARGE` | | Send fewer at once. |
 | No more calls may wait | `RESOURCE_EXHAUSTED` | `TOO_MANY_WAITING` | | Try again later, or call `FetchJobs` without a time to wait. Nothing was added or claimed. |
+| The server looks after as many queues for workers as it may, and `FetchJobs` names one more | `RESOURCE_EXHAUSTED` | `TOO_MANY_QUEUES` | | Ask another server of the same store, or try again later. Nothing was claimed. |
 | The server is not set up for workers | `UNIMPLEMENTED` | `WORKERS_NOT_SERVED` | | Ask a server that has a `WorkerStore`. |
 
 Each reason is written `ERROR_REASON_` and the name above. A status that gRPC makes has no detail: for a request that is too large, for a deadline that ends at the caller, for a connection that is lost.

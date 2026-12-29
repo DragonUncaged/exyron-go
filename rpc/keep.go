@@ -30,10 +30,12 @@ const (
 //
 // Moving the jobs that are due is one call for all queues, so the keeper does it for as long as
 // it runs. Putting jobs back is a call for each queue. The keeper does it for the queues that
-// workers call for, and learns of a queue from keep.
+// workers call for, and learns of a queue from keep. It looks after no more than limit queues at
+// the same time, since each one costs a call of the store every time that jobs are put back.
 type keeper struct {
 	store  exyron.Storage
 	report func(ctx context.Context, err error)
+	limit  int // set before start and not changed after
 
 	// The times, which tests shorten. They are set before start and not changed after.
 	promoteEvery, recoverEvery, recoverAfter, forgetAfter time.Duration
@@ -50,10 +52,11 @@ type kept struct {
 	retry pauses    // after calls that failed
 }
 
-func newKeeper(store exyron.Storage, report func(ctx context.Context, err error)) *keeper {
+func newKeeper(store exyron.Storage, report func(ctx context.Context, err error), limit int) *keeper {
 	return &keeper{
 		store:        store,
 		report:       report,
+		limit:        limit,
 		promoteEvery: promoteEvery,
 		recoverEvery: exyron.RecoverEvery,
 		recoverAfter: exyron.RecoverAfter,
@@ -77,17 +80,24 @@ func (k *keeper) start(ctx context.Context, waits *pending) {
 
 // keep tells the keeper that a worker has called for a queue. From then on the keeper puts back
 // the jobs of that queue whose workers are gone, until no worker has called for it for some time.
-func (k *keeper) keep(queue string) {
+//
+// It reports false, and changes nothing, for a queue that the keeper does not look after while it
+// looks after as many as it may. There is room again once it has forgotten one.
+func (k *keeper) keep(queue string) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	q := k.queues[queue]
 	if q == nil {
+		if len(k.queues) >= k.limit {
+			return false
+		}
 		q = &kept{}
 		k.queues[queue] = q
 		close(k.fresh)
 		k.fresh = make(chan struct{})
 	}
 	q.used = time.Now()
+	return true
 }
 
 // count returns how many queues the keeper looks after.

@@ -399,6 +399,11 @@ type WorkerServiceClient interface {
 	// returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_WAITING and claims nothing. When the
 	// server stops, a call that waits returns UNAVAILABLE with ERROR_REASON_SERVER_STOPPING, unless
 	// it has claimed jobs by then, which it returns.
+	//
+	// The server puts back the jobs of workers that are gone for a limited number of queues, which
+	// is 1000 unless it is set up otherwise. It learns of a queue from the calls of workers and
+	// lets go of it five minutes after the last one. At that limit a call for one more queue
+	// returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_QUEUES and claims nothing.
 	FetchJobs(ctx context.Context, in *FetchJobsRequest, opts ...grpc.CallOption) (*FetchJobsResponse, error)
 	// RenewJobs tells the server that the caller is alive and still works on these claims, and
 	// returns which of them it no longer has. Call it for every claim, from FetchJobs until
@@ -406,6 +411,9 @@ type WorkerServiceClient interface {
 	//
 	// A claim that is lost stays lost. Stop the run of its job: its outcome will not be stored,
 	// and another worker may run the job already.
+	//
+	// The limit on the queues that the server looks after, see FetchJobs, refuses no RenewJobs and
+	// no FinishJob.
 	RenewJobs(ctx context.Context, in *RenewJobsRequest, opts ...grpc.CallOption) (*RenewJobsResponse, error)
 	// FinishJob ends a claim with what happened in the run: it succeeded, it failed, or the job is
 	// given back without an outcome. The response says that this is stored, or that the claim is
@@ -494,6 +502,11 @@ type WorkerServiceServer interface {
 	// returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_WAITING and claims nothing. When the
 	// server stops, a call that waits returns UNAVAILABLE with ERROR_REASON_SERVER_STOPPING, unless
 	// it has claimed jobs by then, which it returns.
+	//
+	// The server puts back the jobs of workers that are gone for a limited number of queues, which
+	// is 1000 unless it is set up otherwise. It learns of a queue from the calls of workers and
+	// lets go of it five minutes after the last one. At that limit a call for one more queue
+	// returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_QUEUES and claims nothing.
 	FetchJobs(context.Context, *FetchJobsRequest) (*FetchJobsResponse, error)
 	// RenewJobs tells the server that the caller is alive and still works on these claims, and
 	// returns which of them it no longer has. Call it for every claim, from FetchJobs until
@@ -501,6 +514,9 @@ type WorkerServiceServer interface {
 	//
 	// A claim that is lost stays lost. Stop the run of its job: its outcome will not be stored,
 	// and another worker may run the job already.
+	//
+	// The limit on the queues that the server looks after, see FetchJobs, refuses no RenewJobs and
+	// no FinishJob.
 	RenewJobs(context.Context, *RenewJobsRequest) (*RenewJobsResponse, error)
 	// FinishJob ends a claim with what happened in the run: it succeeded, it failed, or the job is
 	// given back without an outcome. The response says that this is stored, or that the claim is

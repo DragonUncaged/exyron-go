@@ -167,7 +167,7 @@ log.Fatal(server.ListenAndRun(ctx, ":50051"))
 - **It does not run without sign-in.** A function of yours says who a caller is, which queues it may use, whether it may add jobs and whether it may run jobs. `rpc.Tokens` does that for callers with a token each. A caller that reads or awaits a job in a queue that it may not use is told that there is no such job.
 - **A worker follows the rules of the library without having a copy of them.** It reports a failure, and the server decides about another run, the backoff and the dead letters as a Go worker does. The server also moves the jobs that are due and puts back the jobs of workers that are gone, which such a worker cannot do.
 - **Without TLS it runs only on a loopback address or a Unix socket**, unless you say that something in front of it does the encryption.
-- **It limits** the size of a request, the jobs of one batch, the claims of one renewal, and the calls that wait at the same time, with a limit of their own for the workers that wait for jobs.
+- **It limits** the size of a request, the jobs of one batch, the claims of one renewal, the calls that wait at the same time, with a limit of their own for the workers that wait for jobs, and the queues whose jobs it puts back for workers.
 - **A status says what happened in a form for programs**, not only as text: which field of a job was refused, that an id is taken, the stored error of a job that failed.
 - **When it stops, calls that wait are told to ask another server**, and no job is lost. The claims that workers hold stay as they are, and another server of the same store takes them.
 
@@ -196,6 +196,12 @@ EXYRON_REDIS_URL=redis://localhost:6390 go -C redisstore test -race ./...
 ```
 
 The tests of `rpc` need no database either. They run a server, its callers and its workers in one process: `go -C rpc test -race ./...`
+
+The calls of workers are tested on Redis too, in `internal/rpcredis`: a server on a store of `redisstore`, and workers that reach only the server. It is a module of its own, so that the module of the server does not require the Redis client. Its tests are skipped without `EXYRON_REDIS_URL`, like those of `redisstore`.
+
+```sh
+EXYRON_REDIS_URL=redis://localhost:6390 go -C internal/rpcredis test -race ./...
+```
 
 The test of Go and Node on one queue is in `internal/interop` and takes about two minutes, because a job of a killed program is free only after one, and another job has to run for longer than that. It needs `node`, and in `EXYRON_NODE_PROJECT` the absolute path of a checkout of the [Node project](https://github.com/DragonUncaged/exyron) in which the packages `core` and `backend-redis` are built. Without that variable it is skipped. The workflow has the commit that it runs with.
 

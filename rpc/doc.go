@@ -64,8 +64,8 @@
 // A worker fetches jobs only from a queue that it may use, and only if it may run jobs. The same
 // holds for every claim that it renews or ends. A claim names its queue, and the server checks
 // that against the stored job: a claim that names another queue than the one its job is in counts
-// as lost, like one with the token of another job. A store would not notice, since it takes the
-// queue of a claim as it is given.
+// as lost, like one with the token of another job. The server does not leave that to the store,
+// which can be one that does not know such a claim.
 //
 // A caller that may add jobs can still learn that an ID is taken. All queues of a store share
 // their IDs, so adding a job returns ALREADY_EXISTS for an ID that a job has in any queue, also in
@@ -90,7 +90,9 @@
 // RESOURCE_EXHAUSTED. For workers it limits the claims of one RenewJobs and the calls of FetchJobs
 // that wait at the same time, which are counted apart from the other calls that wait, so that
 // callers cannot keep out the workers that make their results. A FetchJobs that asks for more
-// jobs or for a longer wait than the Config allows gets what is allowed.
+// jobs or for a longer wait than the Config allows gets what is allowed. It also limits for how
+// many queues the server puts back the jobs of workers that are gone: at that limit a FetchJobs
+// for one more queue is refused, and RenewJobs and FinishJob are not.
 //
 // A call that waits holds one goroutine of gRPC, its request, and a place in a map, and all of
 // that is freed when its caller leaves. With a store that is an [exyron.JobWaiter], like both
@@ -115,6 +117,7 @@
 //	PERMISSION_DENIED    ERROR_REASON_NOT_ALLOWED         the caller may not add or run jobs, or not in this queue
 //	RESOURCE_EXHAUSTED   ERROR_REASON_BATCH_TOO_LARGE     more jobs or claims than one call may have
 //	RESOURCE_EXHAUSTED   ERROR_REASON_TOO_MANY_WAITING    no more calls may wait
+//	RESOURCE_EXHAUSTED   ERROR_REASON_TOO_MANY_QUEUES     the server looks after no more queues for workers
 //	UNIMPLEMENTED        ERROR_REASON_WORKERS_NOT_SERVED  the server is not set up for workers
 //
 // What the store says about itself is not sent to callers. They get a fixed text, and the error

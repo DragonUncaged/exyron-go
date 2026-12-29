@@ -89,9 +89,15 @@ func claimOf(identity Identity, in *queuev1.Claim, field string) (exyron.Claim, 
 // not have, or another queue than the one that job is in. The caller then has no such claim,
 // whatever its token is, and the store is not asked about it.
 //
-// The store could not be left to find that out. A store takes the queue of a claim as the caller
-// gives it: the one in memory ends the claim of a job in any queue if the token fits, and the one
-// for Redis would also write the job into the keys of the queue that the claim names.
+// The server finds that out itself and does not leave it to the store. It needs the job anyway,
+// for the rules of a run that failed, and the store can be one of somebody else, which need not
+// know such a claim. The two stores of this library take a claim that names another queue for one
+// that the caller does not have when they renew it or give its job back, and do not use the queue
+// of a claim when they end it with an outcome.
+//
+// The keeper learns of the queue here. If it looks after as many queues as it may, it does not
+// learn of one more, and the claim is renewed or ended all the same: its job exists, and its
+// worker has to be able to keep it and to end it.
 func (w *workers) held(ctx context.Context, claim exyron.Claim) (*exyron.Job, bool, error) {
 	job, err := w.store.Job(ctx, claim.Job.ID)
 	switch {
@@ -125,11 +131,16 @@ func (w *workers) FetchJobs(ctx context.Context, request *queuev1.FetchJobsReque
 		return nil, invalid("wait", "%v", err)
 	}
 
+	// A queue that the server cannot look after hands out nothing here. The server would not put
+	// back the jobs of a worker of it that is gone, and cannot know whether another program does.
+	if !w.keeper.keep(queue) {
+		return nil, tooManyQueues(w.keeper.limit)
+	}
+
 	// Run waits for this call when the server stops, also if its caller has left: it may still
 	// have jobs to give back.
 	w.waits.begin()
 	defer w.waits.end()
-	w.keeper.keep(queue)
 
 	var claims []exyron.Claim
 	stopped := false
@@ -404,6 +415,13 @@ func notServed() error {
 func tooManyFetching(limit int) error {
 	return failure(codes.ResourceExhausted, &queuev1.ErrorDetail{Reason: queuev1.ErrorReason_ERROR_REASON_TOO_MANY_WAITING},
 		"%d calls wait for jobs to run already, and the server lets no more wait; ask again later, or without a time to wait", limit)
+}
+
+// tooManyQueues is the status for a FetchJobs for a queue that the server does not look after
+// while it looks after as many queues as it may.
+func tooManyQueues(limit int) error {
+	return failure(codes.ResourceExhausted, &queuev1.ErrorDetail{Reason: queuev1.ErrorReason_ERROR_REASON_TOO_MANY_QUEUES},
+		"the server looks after %d queues for workers already, and takes no other one; ask another server, or ask again later", limit)
 }
 
 // left is the status for a caller that stopped waiting before its jobs were handed out. Hardly a
