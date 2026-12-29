@@ -241,6 +241,9 @@ func (s *Store) endClaim(ctx context.Context, script script, id string, args []s
 }
 
 // Release implements [exyron.Claimer].
+//
+// It first reads the queue of each job, in one round trip for all claims, and leaves out the
+// claims that name another queue. So no key is written of a queue that a job is not in.
 func (s *Store) Release(ctx context.Context, claims []exyron.Claim, countAttempt bool) ([]string, error) {
 	if err := s.open(ctx); err != nil {
 		return nil, err
@@ -274,6 +277,10 @@ func (s *Store) release(ctx context.Context, claims []exyron.Claim, countAttempt
 }
 
 // Confirm implements [exyron.Keeper].
+//
+// It first reads the queue of each job, in one round trip for all claims. A claim that names
+// another queue is lost, and no key of that queue is written. The other claims are then
+// confirmed as before, with one round trip for each queue.
 func (s *Store) Confirm(ctx context.Context, claims []exyron.Claim) ([]string, error) {
 	if err := s.open(ctx); err != nil {
 		return nil, err
