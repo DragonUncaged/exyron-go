@@ -75,19 +75,25 @@ func newWorkQueue(s *session, name string, slots int) *workQueue {
 func newAttempt(q *workQueue, claim Claim) *attempt {
 	job := claim.Job
 	a := &attempt{
-		JobInfo: JobInfo{ID: job.ID, Queue: q.name, Name: job.Name, Attempt: job.Attempt},
-		queue:   q,
-		key:     Job{ID: job.ID, Queue: job.Queue},
-		job:     job,
-		rules: engine.Run{
-			Attempt: job.Attempt, MaxAttempts: job.MaxAttempts, Backoff: string(job.Backoff),
-			BackoffBase: clone(job.BackoffBase), BackoffCap: clone(job.BackoffCap), BackoffJitter: clone(job.BackoffJitter),
-		},
+		JobInfo:   JobInfo{ID: job.ID, Queue: q.name, Name: job.Name, Attempt: job.Attempt},
+		queue:     q,
+		key:       Job{ID: job.ID, Queue: job.Queue},
+		job:       job,
+		rules:     rulesOf(job),
 		timeout:   job.Timeout,
 		startedAt: job.StartedAt,
 	}
 	a.claim = Claim{Job: &a.key, Token: claim.Token}
 	return a
+}
+
+// rulesOf returns the fields of a job that decide what happens after a run. They are copies, so
+// that a handler which changes its job does not change them.
+func rulesOf(job *Job) engine.Run {
+	return engine.Run{
+		Attempt: job.Attempt, MaxAttempts: job.MaxAttempts, Backoff: string(job.Backoff),
+		BackoffBase: clone(job.BackoffBase), BackoffCap: clone(job.BackoffCap), BackoffJitter: clone(job.BackoffJitter),
+	}
 }
 
 func clone[T any](p *T) *T {
@@ -434,15 +440,10 @@ func (q *workQueue) settle(a *attempt, result json.RawMessage, err error) Event 
 		err = fmt.Errorf("the handler returned a result that cannot be stored: %w", err)
 	}
 
-	decision := decide(a.rules, err)
-	failure := Failure{Status: StatusDead}
+	failure := failureAfter(a.rules, err)
 	var event Event = JobDead{a.JobInfo, err}
-	if decision.Outcome == engine.Retry {
-		failure = Failure{Status: StatusPending, Delay: decision.Delay}
-		event = JobRetried{a.JobInfo, decision.Delay, err}
-	}
-	if decision.Reason != nil {
-		failure.Err = decision.Reason
+	if failure.Status == StatusPending {
+		event = JobRetried{a.JobInfo, failure.Delay, err}
 	}
 	return q.outcome(a, event, s.insist("Fail", q.name, q.unlessStored(a, func(ctx context.Context) error {
 		return s.store.Fail(ctx, a.claim, failure)
@@ -473,6 +474,20 @@ func (q *workQueue) mayClaim() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.open()
+}
+
+// failureAfter asks the engine what becomes of a job after a run that failed with err, and returns
+// it as a store is told. [FailureAfter] is the same for programs that have no Worker.
+func failureAfter(rules engine.Run, err error) Failure {
+	decision := decide(rules, err)
+	failure := Failure{Status: StatusDead}
+	if decision.Outcome == engine.Retry {
+		failure = Failure{Status: StatusPending, Delay: decision.Delay}
+	}
+	if decision.Reason != nil {
+		failure.Err = decision.Reason
+	}
+	return failure
 }
 
 // decide asks the engine. The methods of an error can panic, for example those of a nil

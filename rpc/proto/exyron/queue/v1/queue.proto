@@ -1,7 +1,8 @@
-// The gRPC service of Exyron for programs that add jobs and wait for their results.
+// The gRPC services of Exyron: one for programs that add jobs and wait for their results, and one
+// for programs that run jobs.
 //
-// The server of the Go library serves everything in this file. The side for programs that run
-// jobs is not in it yet.
+// The server of the Go library serves everything in this file. A stream on which a worker gets
+// its jobs is not in it yet: a worker fetches them with single calls.
 syntax = "proto3";
 
 package exyron.queue.v1;
@@ -61,6 +62,61 @@ service ClientService {
   rpc GetJob(GetJobRequest) returns (GetJobResponse);
 }
 
+// WorkerService is for programs that run jobs and do not reach the store themselves. Such a
+// worker fetches jobs of a queue, renews its claims on them while it works, and reports for each
+// job what happened. The server then decides what becomes of the job, by the rules that a worker
+// of the Go library follows: whether it runs again and after how long, or goes to the dead
+// letters.
+//
+// Every method needs a caller that the server knows and that may run jobs, and every queue that a
+// request names has to be one that this caller may use. Otherwise the call returns
+// PERMISSION_DENIED and changes nothing. A server that is not set up for workers answers every
+// method with UNIMPLEMENTED and ERROR_REASON_WORKERS_NOT_SERVED. A status that the service
+// returns itself has one ErrorDetail, as in ClientService.
+//
+// A job is handed out at least once, and can be handed out a second time while the first worker
+// still runs it: if that worker did not renew its claim in time, or if the response of FetchJobs
+// was lost. Only one of the two can store an outcome. So a handler has to cope with running twice
+// for one job.
+service WorkerService {
+  // FetchJobs claims jobs of one queue for the caller and returns them, at most max_jobs. If none
+  // is ready, it waits for up to the time in wait, and then returns without jobs. A queue that is
+  // paused hands out none.
+  //
+  // Every job that the server claims is in the response or is given back to its queue, also when
+  // the caller leaves or the server stops while the call waits. What the server cannot know is a
+  // response that is lost on its way. The jobs in it stay claimed while no worker knows of them,
+  // and so do jobs that the store did not take back. Nobody renews them, so they go back to their
+  // queue after the time in Assignment.lost_after and are handed out again. That costs them no
+  // attempt.
+  //
+  // Give the call a deadline that is some seconds longer than wait, so that the response is not
+  // cut off. A call that waits takes one of a limited number of places. If all are taken, it
+  // returns RESOURCE_EXHAUSTED with ERROR_REASON_TOO_MANY_WAITING and claims nothing. When the
+  // server stops, a call that waits returns UNAVAILABLE with ERROR_REASON_SERVER_STOPPING, unless
+  // it has claimed jobs by then, which it returns.
+  rpc FetchJobs(FetchJobsRequest) returns (FetchJobsResponse);
+
+  // RenewJobs tells the server that the caller is alive and still works on these claims, and
+  // returns which of them it no longer has. Call it for every claim, from FetchJobs until
+  // FinishJob, as often as Assignment.renew_every says. It may be repeated at any time.
+  //
+  // A claim that is lost stays lost. Stop the run of its job: its outcome will not be stored,
+  // and another worker may run the job already.
+  rpc RenewJobs(RenewJobsRequest) returns (RenewJobsResponse);
+
+  // FinishJob ends a claim with what happened in the run: it succeeded, it failed, or the job is
+  // given back without an outcome. The response says that this is stored, or that the claim is
+  // lost and nothing was changed.
+  //
+  // UNAVAILABLE, DEADLINE_EXCEEDED and CANCELLED leave open whether the outcome was stored. Send
+  // the same request again. OUTCOME_STATE_CLAIM_LOST then also comes when the first try worked,
+  // because that try ended the claim. Either way the worker is done with the job. After a success
+  // or a failure, GetJob tells which of the two it was: if the outcome of this run was stored,
+  // the job is no longer active and still has the started_at of the Assignment.
+  rpc FinishJob(FinishJobRequest) returns (FinishJobResponse);
+}
+
 // NewJob is a job to add.
 message NewJob {
   // name says which handler runs the job. It cannot be empty.
@@ -74,6 +130,10 @@ message NewJob {
   // An id is taken for good, whatever became of its job.
   //
   // Give an id to be able to send a request again without adding a second job.
+  //
+  // All queues of a store share their ids. So an id can be taken by a job in any queue, also in
+  // one that the caller may not use, and ALREADY_EXISTS then tells the caller that it is taken.
+  // Where others must not learn of a job, leave its id empty, or give one that cannot be guessed.
   string id = 3;
 
   // options are what the job has besides. Unset means the default of each.
@@ -306,15 +366,16 @@ message ErrorDetail {
   ErrorReason reason = 1;
 
   // job_ids are the ids of the jobs that the store was asked about: one for Enqueue, Call,
-  // AwaitJob and GetJob, and for EnqueueBatch one for each job of the request, in its order. So
-  // they are there when it is open whether the jobs were added. They are missing if the call
-  // failed before it went to the store, and if they are longer than 2048 bytes together, because
-  // some gRPC libraries take no status of more than 8 KiB. To be able to send a large batch
-  // again, give its jobs ids.
+  // AwaitJob, GetJob and FinishJob, and for EnqueueBatch and RenewJobs one for each job or claim
+  // of the request, in its order. So they are there when it is open whether the jobs were added.
+  // They are missing if the call failed before it went to the store, and if they are longer than
+  // 2048 bytes together, because some gRPC libraries take no status of more than 8 KiB. To be
+  // able to send a large batch again, give its jobs ids. FetchJobs names no jobs.
   repeated string job_ids = 2;
 
-  // field names the field of the request that was refused, such as "job.options.timeout" or
-  // "jobs[2].name". It is set with ERROR_REASON_INVALID_JOB if one field is at fault.
+  // field names the field of the request that was refused, such as "job.options.timeout",
+  // "jobs[2].name" or "claims[1].token". It is set with ERROR_REASON_INVALID_JOB if one field is
+  // at fault, and always with ERROR_REASON_INVALID_REQUEST.
   string field = 3;
 
   // job_status is the status with which the job ended, with ERROR_REASON_JOB_FAILED: dead or
@@ -337,7 +398,9 @@ enum ErrorReason {
   ERROR_REASON_INVALID_JOB = 1;
 
   // ERROR_REASON_JOB_EXISTS comes with ALREADY_EXISTS: the store has a job with the id of a job
-  // of the request, and left it as it was.
+  // of the request, and left it as it was. All queues of a store share their ids, so this also
+  // comes for an id that a job has in a queue that the caller may not use. A caller that may add
+  // jobs learns from it that the id is taken, and nothing else about that job.
   ERROR_REASON_JOB_EXISTS = 2;
 
   // ERROR_REASON_JOB_NOT_FOUND comes with NOT_FOUND: the store has no job with this id, or no
@@ -355,7 +418,8 @@ enum ErrorReason {
 
   // ERROR_REASON_STORE_UNAVAILABLE comes with UNAVAILABLE: the store did not do what was asked,
   // because it cannot be reached or for a reason that the caller is not told. If the call adds
-  // jobs, it is open whether they were added.
+  // jobs, it is open whether they were added. If it is a FinishJob, it is open whether the
+  // outcome was stored.
   ERROR_REASON_STORE_UNAVAILABLE = 6;
 
   // ERROR_REASON_FORMAT_MISMATCH comes with FAILED_PRECONDITION: the store holds another version
@@ -366,21 +430,34 @@ enum ErrorReason {
   ERROR_REASON_NOT_SIGNED_IN = 8;
 
   // ERROR_REASON_NOT_ALLOWED comes with PERMISSION_DENIED: the caller may not add jobs, or may
-  // not use the queue of a job of the request. Nothing was added.
+  // not run jobs, or may not use the queue of a job or of a claim of the request. Nothing was
+  // added or changed.
   ERROR_REASON_NOT_ALLOWED = 9;
 
-  // ERROR_REASON_BATCH_TOO_LARGE comes with RESOURCE_EXHAUSTED: the request has more jobs than
-  // the server takes in one call. Nothing was added.
+  // ERROR_REASON_BATCH_TOO_LARGE comes with RESOURCE_EXHAUSTED: the request has more jobs, or
+  // more claims, than the server takes in one call. Nothing was added or changed.
   ERROR_REASON_BATCH_TOO_LARGE = 10;
 
-  // ERROR_REASON_TOO_MANY_WAITING comes with RESOURCE_EXHAUSTED: as many calls wait for jobs as
-  // the server allows. Nothing was added. Ask again later.
+  // ERROR_REASON_TOO_MANY_WAITING comes with RESOURCE_EXHAUSTED: as many calls wait as the server
+  // allows. Those that wait for jobs to end and those that wait for jobs to run have a limit
+  // each. Nothing was added, and no job was claimed. Ask again later.
   ERROR_REASON_TOO_MANY_WAITING = 11;
 
   // ERROR_REASON_SERVER_STOPPING comes with UNAVAILABLE: the server stops. No job is lost or
   // changed by that. A call that had added or found its job has the id in job_ids, and AwaitJob
-  // waits for the job at another server of the same store. A Call without one added nothing.
+  // waits for the job at another server of the same store. A Call without one added nothing. A
+  // FetchJobs claimed nothing. The claims that a worker holds stay as they are: it renews and
+  // ends them at another server of the same store.
   ERROR_REASON_SERVER_STOPPING = 12;
+
+  // ERROR_REASON_INVALID_REQUEST comes with INVALID_ARGUMENT: a request of WorkerService cannot
+  // be used as it is, and field names what is wrong with it. Nothing was changed: a claim of the
+  // request is as it was.
+  ERROR_REASON_INVALID_REQUEST = 13;
+
+  // ERROR_REASON_WORKERS_NOT_SERVED comes with UNIMPLEMENTED: this server is not set up for
+  // programs that run jobs, so it serves no method of WorkerService.
+  ERROR_REASON_WORKERS_NOT_SERVED = 14;
 }
 
 // EnqueueRequest is the request of Enqueue.
@@ -444,4 +521,172 @@ message GetJobRequest {
 message GetJobResponse {
   // job is the job as it is now.
   Job job = 1;
+}
+
+// Claim is the right to renew and to end one run of a job. A worker gets it from FetchJobs and
+// sends it back as it is.
+message Claim {
+  // job_id is the id of the job.
+  string job_id = 1;
+
+  // queue is the queue of the job. The caller has to be allowed to use it. A claim that names
+  // another queue than the one its job is in counts as lost.
+  string queue = 2;
+
+  // token proves that the caller has the job. It is new each time a job is handed out, and it is
+  // any text: keep it as it is. A claim without a token is refused with INVALID_ARGUMENT.
+  string token = 3;
+}
+
+// Assignment is a job that was handed to a worker to be run, with what the worker needs for that.
+message Assignment {
+  // job is the job as the store has it now: active, with the number of this run in attempt, the
+  // runs that are allowed in all in max_attempts, and the time that one run may take in timeout.
+  //
+  // The worker keeps the timeout itself. When a run takes longer, it stops the run and reports a
+  // failure with the message "[JOB_TIMEOUT] Handler timeout", which is what the workers of the Go
+  // and of the Node library store. The server does not end a run: a worker that goes on and
+  // renews its claim keeps the job.
+  Job job = 1;
+
+  // claim is what RenewJobs and FinishJob need for this job.
+  Claim claim = 2;
+
+  // renew_every is how often to call RenewJobs for this claim, counted from when the job was
+  // handed out. It is 20 seconds, for every program that works on a queue of the store.
+  google.protobuf.Duration renew_every = 3;
+
+  // lost_after is how long a claim holds without RenewJobs. It is 60 seconds. After that the job
+  // goes back to its queue, with no attempt counted, and to another worker. The servers and
+  // workers of a queue look for such jobs every 30 seconds, so it can take that much longer.
+  google.protobuf.Duration lost_after = 4;
+}
+
+// Outcome is what happened in one run of a job.
+message Outcome {
+  // claim is the claim of the run. It is needed.
+  Claim claim = 1;
+
+  // result is what happened. Exactly one of them is needed.
+  oneof result {
+    // success says that the run succeeded. The job is completed.
+    Success success = 2;
+
+    // failure says that the run failed. The job runs again after a delay, or goes to the dead
+    // letters.
+    Failure failure = 3;
+
+    // release gives the job back to its queue without an outcome.
+    Release release = 4;
+  }
+}
+
+// Success is the outcome of a run that succeeded.
+message Success {
+  // result_json is what the handler returned, as JSON in UTF-8. It is stored with the job as it
+  // is. Unset or empty means that the handler returned nothing, and the job then keeps the result
+  // that it had, if any. Anything else that is not valid JSON is refused with INVALID_ARGUMENT,
+  // and the claim stays as it is.
+  optional bytes result_json = 1;
+}
+
+// Failure is the outcome of a run that failed. Without permanent and without retry_after the job
+// runs again after the delay that its backoff gives, unless attempt has reached max_attempts:
+// then it goes to the dead letters.
+message Failure {
+  // message is the text of the error, which is stored with the job. If it is empty or blank,
+  // "Error" is stored, as for an error without a text in the Node version. With retry_after an
+  // empty message stores nothing, and the job keeps the error that it had.
+  string message = 1;
+
+  // permanent says that another run cannot help. The job goes to the dead letters at once,
+  // whatever max_attempts allows. It cannot be set together with retry_after.
+  bool permanent = 2;
+
+  // retry_after asks for another run after this time, in place of the backoff of the job. It is
+  // a request and not a failure, so max_attempts does not limit it: a worker that must stop at
+  // some point looks at the attempt of the job. Zero runs the job again at once. A negative one
+  // is refused.
+  google.protobuf.Duration retry_after = 3;
+}
+
+// Release gives a job back without an outcome: one that the worker did not run, or one whose run
+// was interrupted, for example because the worker stops. The job waits again at the place in its
+// queue that it had.
+message Release {
+  // started says that the handler had begun to run the job. The run then counts as an attempt,
+  // as it does for a worker of the Go library that is stopped in the middle of a run, so the
+  // next run has an attempt that is one higher. Leave it false for a job that never started.
+  bool started = 1;
+}
+
+// OutcomeState says what became of an outcome that was sent.
+enum OutcomeState {
+  // OUTCOME_STATE_UNSPECIFIED is a state that this version of the service does not know.
+  OUTCOME_STATE_UNSPECIFIED = 0;
+
+  // OUTCOME_STATE_STORED says that the outcome is stored and the claim has ended.
+  OUTCOME_STATE_STORED = 1;
+
+  // OUTCOME_STATE_CLAIM_LOST says that the caller no longer has the job, and that this call
+  // changed nothing. The claim was not renewed in time, or it has ended already, or it never was
+  // made under this token for a job of this queue.
+  OUTCOME_STATE_CLAIM_LOST = 2;
+}
+
+// FetchJobsRequest is the request of FetchJobs.
+message FetchJobsRequest {
+  // queue is the queue to take jobs from. It cannot be empty.
+  string queue = 1;
+
+  // max_jobs is how many jobs the worker has room for. A number below 1 is refused. The server
+  // has a limit, which is 100 unless it is set up otherwise, and a higher number counts as that
+  // limit.
+  int32 max_jobs = 2;
+
+  // wait is how long the call waits if no job is ready. Unset or zero means that it does not
+  // wait. A negative one is refused. The server has a limit, which is 30 seconds unless it is set
+  // up otherwise, and a longer time counts as that limit.
+  google.protobuf.Duration wait = 3;
+}
+
+// FetchJobsResponse is the response of FetchJobs.
+message FetchJobsResponse {
+  // assignments are the jobs that were claimed for the caller, in the order in which they left
+  // the queue. There are none if no job was ready in time.
+  repeated Assignment assignments = 1;
+}
+
+// RenewJobsRequest is the request of RenewJobs.
+message RenewJobsRequest {
+  // claims are the claims that the caller still works on. The server limits how many there may
+  // be in one call.
+  repeated Claim claims = 1;
+}
+
+// RenewJobsResponse is the response of RenewJobs.
+message RenewJobsResponse {
+  // lost_job_ids are the ids of the jobs whose claims the caller no longer has, in any order.
+  // The other claims of the request are renewed.
+  repeated string lost_job_ids = 1;
+}
+
+// FinishJobRequest is the request of FinishJob.
+message FinishJobRequest {
+  // outcome is the claim and what happened in its run.
+  Outcome outcome = 1;
+}
+
+// FinishJobResponse is the response of FinishJob.
+message FinishJobResponse {
+  // state says whether the outcome is stored or the claim is lost. It is always set.
+  OutcomeState state = 1;
+
+  // job_status is what the job became by this call: completed after a success, pending if it
+  // waits for another run, dead if it went to the dead letters. Unspecified if the claim is lost.
+  JobStatus job_status = 2;
+
+  // retry_delay is how long the next run waits, after a failure that gives the job another run.
+  // Unset in every other case.
+  google.protobuf.Duration retry_delay = 3;
 }

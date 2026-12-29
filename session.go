@@ -13,9 +13,9 @@ import (
 
 const (
 	// These belong to the storage format: every program that shares a queue uses them.
-	confirmEvery = 20 * time.Second
-	recoverEvery = 30 * time.Second
-	recoverAfter = 60 * time.Second
+	confirmEvery = ConfirmEvery
+	recoverEvery = RecoverEvery
+	recoverAfter = RecoverAfter
 
 	promoteEvery = time.Second // or sooner, if the store says that a job is due
 	promoteLimit = 500         // jobs for each call

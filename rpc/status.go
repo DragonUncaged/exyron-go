@@ -135,12 +135,18 @@ func ended(job *exyron.Job) ([]byte, error) {
 	return nil, failure(codes.FailedPrecondition, detail, "the job %q ended without success, as %s", job.ID, job.Status)
 }
 
+// reporter makes the statuses for the errors of the store, and tells the program about those
+// that a caller is not shown. Both services have one.
+type reporter struct {
+	onError func(ctx context.Context, err error) // may be nil
+}
+
 // storeFailed returns the status for an error of the client or of the store. ids are the jobs
 // that the store was asked about.
 //
 // What the store says about itself is not for the caller, who gets a fixed text. The error goes
 // to OnError.
-func (s *service) storeFailed(ctx context.Context, err error, ids ...string) error {
+func (s reporter) storeFailed(ctx context.Context, err error, ids ...string) error {
 	detail := &queuev1.ErrorDetail{JobIds: forStatus(ids)}
 	switch {
 	case errors.Is(err, exyron.ErrInvalidJob), errors.Is(err, exyron.ErrInvalidQueue):
@@ -192,7 +198,7 @@ func (s *service) waitFailed(ctx, waiting context.Context, err error, id string)
 }
 
 // report tells the program about an error that the caller is not shown.
-func (s *service) report(ctx context.Context, err error) {
+func (s reporter) report(ctx context.Context, err error) {
 	if s.onError != nil {
 		s.onError(ctx, err)
 	}

@@ -2,8 +2,10 @@ package rpc
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -128,7 +130,99 @@ func TestAccessToEveryMethod(t *testing.T) {
 	}
 }
 
-// TestNoMethodWithoutACaller calls every method of the service without the server, and so
+// works returns how the tests of access call each method of the service for workers, by its
+// name in the definition: for the queue "mail", and with a claim on a job of that queue. Like
+// uses, it has to have every method that the definition has.
+func works() map[string]func(ctx context.Context, client queuev1.WorkerServiceClient, claim *queuev1.Claim) error {
+	return map[string]func(ctx context.Context, client queuev1.WorkerServiceClient, claim *queuev1.Claim) error{
+		"FetchJobs": func(ctx context.Context, client queuev1.WorkerServiceClient, _ *queuev1.Claim) error {
+			_, err := client.FetchJobs(ctx, &queuev1.FetchJobsRequest{Queue: "mail", MaxJobs: 1})
+			return err
+		},
+		"RenewJobs": func(ctx context.Context, client queuev1.WorkerServiceClient, claim *queuev1.Claim) error {
+			_, err := client.RenewJobs(ctx, &queuev1.RenewJobsRequest{Claims: []*queuev1.Claim{claim}})
+			return err
+		},
+		"FinishJob": func(ctx context.Context, client queuev1.WorkerServiceClient, claim *queuev1.Claim) error {
+			_, err := client.FinishJob(ctx, &queuev1.FinishJobRequest{Outcome: succeeded(claim, `"sent"`)})
+			return err
+		},
+	}
+}
+
+// TestAccessToEveryWorkerMethod checks the sign-in, the permission to run jobs and the rule for
+// queues for every method that the definition has for workers. A caller that may not make a call
+// changes nothing with it.
+func TestAccessToEveryWorkerMethod(t *testing.T) {
+	b := startWorkers(t, nil)
+	claim := b.run().GetClaim()
+
+	description := queuev1.WorkerService_ServiceDesc
+	if len(description.Streams) != 0 {
+		t.Fatalf("the service has %d methods that are streams, which this test does not call", len(description.Streams))
+	}
+	table := works()
+	if len(table) != len(description.Methods) {
+		t.Errorf("the tests of access know %d methods, and the definition has %d", len(table), len(description.Methods))
+	}
+	for _, method := range description.Methods {
+		call, known := table[method.MethodName]
+		if !known {
+			t.Errorf("no test of access calls the method %s", method.MethodName)
+			continue
+		}
+		t.Run(method.MethodName, func(t *testing.T) {
+			asked, before := b.remote.count(), b.stored(claim.GetJobId())
+
+			// Callers that the server does not know.
+			for name, ctx := range map[string]context.Context{
+				"no token":                within(t),
+				"a token that is unknown": as(within(t), "stranger"),
+				"an empty token":          as(within(t), ""),
+			} {
+				err := call(ctx, b.worker, claim)
+				if status.Code(err) != codes.Unauthenticated {
+					t.Errorf("with %s the call returned %v, want UNAUTHENTICATED", name, err)
+					continue
+				}
+				wantStatus(t, err, codes.Unauthenticated, queuev1.ErrorReason_ERROR_REASON_NOT_SIGNED_IN)
+			}
+
+			// Callers that the server knows, and that may not do this: those that may not run
+			// jobs, whatever they may do with the queue, and one that runs the jobs of another
+			// queue only.
+			for _, token := range []string{"nobody", "reader", "writer", "other", "biller"} {
+				err := call(as(within(t), token), b.worker, claim)
+				if status.Code(err) != codes.PermissionDenied {
+					t.Errorf("the caller %q got %v, want PERMISSION_DENIED", token, err)
+					continue
+				}
+				wantStatus(t, err, codes.PermissionDenied, queuev1.ErrorReason_ERROR_REASON_NOT_ALLOWED)
+			}
+			if now := b.remote.count(); now != asked {
+				t.Errorf("callers that were not allowed made the server ask the store %d times", now-asked)
+			}
+			if after := b.stored(claim.GetJobId()); !reflect.DeepEqual(before, after) {
+				t.Errorf("callers that were not allowed changed the job from %+v to %+v", before, after)
+			}
+
+			// Callers that may.
+			for _, token := range []string{"worker", "all"} {
+				if err := call(as(within(t), token), b.worker, claim); err != nil {
+					t.Errorf("the caller %q got %v, want no error", token, err)
+				}
+			}
+			if now := b.remote.count(); now == asked {
+				t.Error("callers that were allowed did not reach the store")
+			}
+		})
+	}
+	if job := b.stored(claim.GetJobId()); job.Status != exyron.StatusCompleted {
+		t.Errorf("after the calls of the callers that were allowed the job is %s", job.Status)
+	}
+}
+
+// TestNoMethodWithoutACaller calls every method of both services without the server, and so
 // without a caller in the context. None may do anything then.
 func TestNoMethodWithoutACaller(t *testing.T) {
 	store := &faulty{Store: memstore.New()}
@@ -144,6 +238,19 @@ func TestNoMethodWithoutACaller(t *testing.T) {
 	}
 	if store.added.Load() != 0 {
 		t.Error("a method without a caller asked the store to add jobs")
+	}
+
+	seen := &watched{Storage: store}
+	w := &workers{
+		store: seen, keeper: newKeeper(seen, func(context.Context, error) {}),
+		fetching: newCalls(0), waits: &pending{}, maxJobs: 10, maxWait: time.Second, maxRenew: 10,
+	}
+	for _, method := range queuev1.WorkerService_ServiceDesc.Methods {
+		_, err := method.Handler(w, t.Context(), func(any) error { return nil }, nil)
+		wantStatus(t, err, codes.Unauthenticated, queuev1.ErrorReason_ERROR_REASON_NOT_SIGNED_IN)
+	}
+	if seen.count() != 0 || w.keeper.count() != 0 {
+		t.Error("a method for workers without a caller asked the store")
 	}
 }
 

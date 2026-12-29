@@ -36,6 +36,18 @@ const (
 	// DefaultStopTimeout is how long a server that stops lets its calls end unless the Config
 	// says otherwise.
 	DefaultStopTimeout = 5 * time.Second
+	// DefaultMaxFetchJobs is how many jobs one FetchJobs hands out at most unless the Config says
+	// otherwise.
+	DefaultMaxFetchJobs = 100
+	// DefaultMaxFetchWait is how long one FetchJobs waits for jobs at most unless the Config says
+	// otherwise.
+	DefaultMaxFetchWait = 30 * time.Second
+	// DefaultMaxWaitingFetches is how many calls of FetchJobs may wait at once unless the Config
+	// says otherwise.
+	DefaultMaxWaitingFetches = 1000
+	// DefaultMaxRenewClaims is how many claims one RenewJobs may have unless the Config says
+	// otherwise.
+	DefaultMaxRenewClaims = 1000
 )
 
 // Config says how a [Server] works. Only Authenticate has to be set.
@@ -88,6 +100,49 @@ type Config struct {
 	// that still run then are cut off. Zero means [DefaultStopTimeout].
 	StopTimeout time.Duration
 
+	// WorkerStore turns on the WorkerService, through which programs that do not reach the store
+	// run jobs. It has to be the store that the client was made with. With nil the server is not
+	// set up for workers, and every method of that service returns UNIMPLEMENTED with
+	// ERROR_REASON_WORKERS_NOT_SERVED.
+	//
+	// The server cannot check that it is the same store, since a client does not show its own.
+	// With another one, callers add their jobs to one store and workers fetch from the other. No
+	// worker of this server then runs a job that was added through it, a Call waits for a result
+	// that does not come, and GetJob does not find the jobs that the workers run.
+	//
+	// While the server runs, it also does the regular work for this store that a [exyron.Worker]
+	// does: it moves the jobs that are due to their queues, and for the queues that workers call
+	// it for, it puts back the jobs of workers that are gone. The store still belongs to the
+	// caller, who closes it after [Server.Run] has returned.
+	WorkerStore exyron.Storage
+
+	// MaxFetchJobs is how many jobs one FetchJobs hands out at most. A worker that asks for more
+	// gets this many. Zero means [DefaultMaxFetchJobs].
+	//
+	// All of them travel in one response, with their payloads, and a caller takes no response
+	// that is larger than its own limit, which is 4 MiB in most libraries of gRPC. The jobs of a
+	// response that the caller does not take stay claimed for a minute.
+	MaxFetchJobs int
+
+	// MaxFetchWait is how long one FetchJobs waits at most if no job is ready. A worker that asks
+	// for longer waits this long. Zero means [DefaultMaxFetchWait]. Keep it below the time after
+	// which something between the callers and the server cuts off a call that says nothing.
+	MaxFetchWait time.Duration
+
+	// MaxWaitingFetches is how many calls of FetchJobs may wait at the same time. One more is
+	// refused with RESOURCE_EXHAUSTED, and claims nothing. Zero means [DefaultMaxWaitingFetches].
+	//
+	// It is a limit of its own, apart from MaxWaitingCalls, so that the callers that wait for
+	// results cannot keep out the workers that make them. A call that waits holds a goroutine.
+	// With a store that is no [exyron.Waiter], it also asks the store up to once a second.
+	MaxWaitingFetches int
+
+	// MaxRenewClaims is how many claims one RenewJobs may have. More are refused with
+	// RESOURCE_EXHAUSTED, and none is renewed. Zero means [DefaultMaxRenewClaims]. The server
+	// reads the job of each claim, to check its queue, so a call costs the store that many reads
+	// and one more call.
+	MaxRenewClaims int
+
 	// Reflection turns on the reflection service of gRPC, with which tools like grpcurl list the
 	// methods and read the definition. It is off unless this is set, and it needs the sign-in
 	// like every other call.
@@ -109,22 +164,29 @@ type Config struct {
 	// UNAVAILABLE with a fixed text, and this function the error. It is called by the goroutine
 	// of the call, so it should not take long. ctx is that of the call, and [IdentityFromContext]
 	// and grpc.Method tell who called what. It may be nil.
+	//
+	// It is also told when the regular work for the WorkerStore fails, or when jobs that were
+	// claimed for a worker that left cannot be given back. The first has no caller in its ctx.
 	OnError func(ctx context.Context, err error)
 }
 
-// Server serves the ClientService of the definition exyron.queue.v1 over gRPC, on top of an
-// [exyron.Client]. A program in any language adds jobs through it, calls a job and waits for
-// the result, waits for a job that exists, and reads a job. Workers that run the jobs still
-// have to be Go or Node programs that reach the store themselves.
+// Server serves the two services of the definition exyron.queue.v1 over gRPC. Through the
+// ClientService, on top of an [exyron.Client], a program in any language adds jobs, calls a job
+// and waits for the result, waits for a job that exists, and reads a job. Through the
+// WorkerService, if the [Config] has a WorkerStore, a program in any language runs jobs: it
+// fetches them, renews its claims on them, and says what happened in each run.
 //
-// It serves the health service of gRPC too, and reflection if the [Config] turns it on.
+// It serves the health service of gRPC too, and reflection if the Config turns it on.
 type Server struct {
-	config  Config // with the defaults filled in
-	grpc    *grpc.Server
-	health  *health.Server
-	waiting *calls // the calls that wait for a job
-	streams *calls // the streams, which are those of health and of reflection
-	started atomic.Bool
+	config   Config // with the defaults filled in
+	grpc     *grpc.Server
+	health   *health.Server
+	waiting  *calls   // the calls that wait for a job to end
+	fetching *calls   // the calls of workers that wait for jobs to run
+	streams  *calls   // the streams, which are those of health and of reflection
+	keeper   *keeper  // the regular work for the WorkerStore; nil without one
+	waits    *pending // what Run waits for when the server stops, besides the calls
+	started  atomic.Bool
 }
 
 // NewServer returns a server for a client. It does not listen yet, and it does not use the
@@ -139,7 +201,8 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 		return nil, errors.New("a server needs a client")
 	case config.Authenticate == nil:
 		return nil, errors.New("a server needs Authenticate: it does not run without sign-in")
-	case config.MaxMessageBytes < 0, config.MaxBatchJobs < 0, config.MaxWaitingCalls < 0, config.StopTimeout < 0:
+	case config.MaxMessageBytes < 0, config.MaxBatchJobs < 0, config.MaxWaitingCalls < 0, config.StopTimeout < 0,
+		config.MaxFetchJobs < 0, config.MaxFetchWait < 0, config.MaxWaitingFetches < 0, config.MaxRenewClaims < 0:
 		return nil, errors.New("a limit of the server is negative")
 	case config.TLS != nil && len(config.TLS.Certificates) == 0 && config.TLS.GetCertificate == nil && config.TLS.GetConfigForClient == nil:
 		return nil, errors.New("the TLS of the server has no certificate")
@@ -156,11 +219,25 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 	if config.StopTimeout == 0 {
 		config.StopTimeout = DefaultStopTimeout
 	}
+	if config.MaxFetchJobs == 0 {
+		config.MaxFetchJobs = DefaultMaxFetchJobs
+	}
+	if config.MaxFetchWait == 0 {
+		config.MaxFetchWait = DefaultMaxFetchWait
+	}
+	if config.MaxWaitingFetches == 0 {
+		config.MaxWaitingFetches = DefaultMaxWaitingFetches
+	}
+	if config.MaxRenewClaims == 0 {
+		config.MaxRenewClaims = DefaultMaxRenewClaims
+	}
 	s := &Server{
-		config:  config,
-		health:  health.NewServer(),
-		waiting: newCalls(config.MaxWaitingCalls),
-		streams: newCalls(0),
+		config:   config,
+		health:   health.NewServer(),
+		waiting:  newCalls(config.MaxWaitingCalls),
+		fetching: newCalls(config.MaxWaitingFetches),
+		streams:  newCalls(0),
+		waits:    &pending{},
 	}
 	transport := insecure.NewCredentials()
 	if config.TLS != nil {
@@ -179,14 +256,34 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 		return nil, err
 	}
 	s.grpc = made
+	report := reporter{onError: config.OnError}
 	queuev1.RegisterClientServiceServer(s.grpc, &service{
+		reporter: report,
 		client:   client,
 		waiting:  s.waiting,
 		maxBatch: config.MaxBatchJobs,
-		onError:  config.OnError,
 	})
+	// The service for workers is there in every server, so that a server without a store for it
+	// can say so to a caller that it knows, in place of the answer for a method that is unknown.
+	remote := &workers{
+		reporter: report,
+		fetching: s.fetching,
+		waits:    s.waits,
+		maxJobs:  config.MaxFetchJobs,
+		maxWait:  config.MaxFetchWait,
+		maxRenew: config.MaxRenewClaims,
+	}
+	serving := grpc_health_v1.HealthCheckResponse_NOT_SERVING
+	if config.WorkerStore != nil {
+		s.keeper = newKeeper(config.WorkerStore, report.report)
+		remote.store, remote.keeper = config.WorkerStore, s.keeper
+		remote.waiter, _ = config.WorkerStore.(exyron.Waiter)
+		serving = grpc_health_v1.HealthCheckResponse_SERVING
+	}
+	queuev1.RegisterWorkerServiceServer(s.grpc, remote)
 	grpc_health_v1.RegisterHealthServer(s.grpc, s.health)
 	s.health.SetServingStatus(queuev1.ClientService_ServiceDesc.ServiceName, grpc_health_v1.HealthCheckResponse_SERVING)
+	s.health.SetServingStatus(queuev1.WorkerService_ServiceDesc.ServiceName, serving)
 	if config.Reflection {
 		reflection.Register(s.grpc)
 	}
@@ -226,8 +323,16 @@ func (s *Server) ListenAndRun(ctx context.Context, address string) error {
 //     ERROR_REASON_SERVER_STOPPING and the ID of the job. A caller goes on with AwaitJob at
 //     another server of the same store. No job is lost or changed: a job that a Call has added
 //     stays where it is, and its worker goes on.
-//  3. All other calls run to their end, for up to StopTimeout. Those that still run then are cut
+//  3. Calls of FetchJobs that wait end in the same way, and have claimed nothing. One that had
+//     claimed jobs just then returns them to its caller, or gives them back to their queue if
+//     the caller has left.
+//  4. The regular work for the WorkerStore ends.
+//  5. All other calls run to their end, for up to StopTimeout. Those that still run then are cut
 //     off, and Run returns an error.
+//
+// The claims that workers hold are not touched. A worker renews them and ends them at another
+// server of the same store. If there is none, they are lost after a minute, like those of a
+// worker that is gone, and their jobs run again.
 //
 // It returns nil after a stop in which every call came to its end. A server runs once: Run
 // returns an error at once if it was called before.
@@ -249,6 +354,12 @@ func (s *Server) Run(ctx context.Context, listener net.Listener) error {
 			return err
 		}
 	}
+	// The regular work has the values of ctx and its own end, which stop decides on.
+	keeping, endKeeping := context.WithCancel(context.WithoutCancel(ctx))
+	defer endKeeping()
+	if s.keeper != nil {
+		s.keeper.start(keeping, s.waits)
+	}
 	served := make(chan error, 1)
 	go func() { served <- s.grpc.Serve(listener) }()
 	var failed error
@@ -258,7 +369,7 @@ func (s *Server) Run(ctx context.Context, listener net.Listener) error {
 		serving = false
 	case <-ctx.Done():
 	}
-	cut := s.stop()
+	cut := s.stop(endKeeping)
 	if serving {
 		// After a stop gRPC returns nil, or ErrServerStopped if the stop came before it had begun.
 		if err := <-served; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
@@ -274,16 +385,22 @@ func (s *Server) Run(ctx context.Context, listener net.Listener) error {
 	return nil
 }
 
-// stop ends the server, and reports whether it had to cut calls off.
-func (s *Server) stop() (cut bool) {
+// stop ends the server, and reports whether it had to cut calls off. endKeeping ends the regular
+// work for the WorkerStore.
+func (s *Server) stop(endKeeping context.CancelFunc) (cut bool) {
 	s.health.Shutdown()
 	graceful := make(chan struct{})
 	go func() {
 		defer close(graceful)
 		s.grpc.GracefulStop()
+		// gRPC does not wait for a call whose caller has left. A FetchJobs can still have jobs
+		// to give back then, and the regular work can be in the middle of a call of the store.
+		<-s.waits.done()
 	}()
 	s.waiting.stop()
+	s.fetching.stop()
 	s.streams.stop()
+	endKeeping()
 	timeout := time.NewTimer(s.config.StopTimeout)
 	defer timeout.Stop()
 	select {

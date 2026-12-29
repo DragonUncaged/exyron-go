@@ -20,12 +20,17 @@ type Identity struct {
 	// server does not read it.
 	Name string
 	// Queues are the queues that the caller may use. It may read the jobs in them and wait for
-	// them, and with CanEnqueue it may add jobs to them.
+	// them. With CanEnqueue it may add jobs to them, and with CanWork it may run their jobs.
 	Queues []string
 	// AllQueues lets the caller use every queue, whatever Queues says.
 	AllQueues bool
 	// CanEnqueue lets the caller add jobs, with Enqueue, EnqueueBatch and Call.
 	CanEnqueue bool
+	// CanWork lets the caller run jobs, with the methods of the WorkerService: it fetches jobs
+	// of its queues, renews its claims on them, and says what happened in each run. The two are
+	// separate: a caller that only adds jobs cannot take any, and a worker adds none unless it
+	// has CanEnqueue too.
+	CanWork bool
 }
 
 // allows reports whether the caller may use a queue.

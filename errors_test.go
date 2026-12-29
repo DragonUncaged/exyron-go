@@ -44,6 +44,51 @@ func TestErrorsWithoutACause(t *testing.T) {
 	}
 }
 
+// FailureAfter gives a program without a Worker the rules of one.
+func TestFailureAfter(t *testing.T) {
+	job := exyron.NewJob("mail", nil)
+	job.MaxAttempts = 3
+	job.Backoff = exyron.BackoffLinear
+	job.BackoffBase = new(2 * time.Second)
+	job.BackoffJitter = new(false)
+	boom := errors.New("boom")
+	for name, c := range map[string]struct {
+		attempt int
+		err     error
+		status  exyron.Status
+		delay   time.Duration
+		text    string
+	}{
+		"the first run failed":      {1, boom, exyron.StatusPending, 2 * time.Second, "boom"},
+		"the second run failed":     {2, boom, exyron.StatusPending, 4 * time.Second, "boom"},
+		"the last run failed":       {3, boom, exyron.StatusDead, 0, "boom"},
+		"another run cannot help":   {1, exyron.Permanent(boom), exyron.StatusDead, 0, "boom"},
+		"a wrapped permanent error": {1, fmt.Errorf("send: %w", exyron.Permanent(boom)), exyron.StatusDead, 0, "send: boom"},
+		"run again at a given time": {3, exyron.RetryAfter(time.Minute, boom), exyron.StatusPending, time.Minute, "boom"},
+		"an error without a text":   {3, errors.New(" "), exyron.StatusDead, 0, "Error"},
+	} {
+		job.Attempt = c.attempt
+		got := exyron.FailureAfter(job, c.err)
+		if got.Status != c.status || got.Delay != c.delay || got.Err == nil || got.Err.Error() != c.text {
+			t.Errorf("%s: the failure is %+v, want %s after %v with the text %q", name, got, c.status, c.delay, c.text)
+		}
+	}
+
+	// Without an error to store, the job keeps the one it had.
+	job.Attempt = 3
+	if got := exyron.FailureAfter(job, exyron.RetryAfter(time.Second, nil)); got.Status != exyron.StatusPending || got.Delay != time.Second || got.Err != nil {
+		t.Errorf("after RetryAfter without an error the failure is %+v", got)
+	}
+	// A run that did not fail has no failure.
+	if got := exyron.FailureAfter(job, nil); got != (exyron.Failure{}) {
+		t.Errorf("without an error the failure is %+v", got)
+	}
+	// The job is only read.
+	if job.Attempt != 3 || *job.BackoffBase != 2*time.Second || *job.BackoffJitter {
+		t.Errorf("the job was changed: %+v", job)
+	}
+}
+
 func ExamplePermanent() {
 	handler := func(address string) error {
 		if address == "" {

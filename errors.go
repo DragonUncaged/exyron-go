@@ -34,6 +34,23 @@ func RetryAfter(d time.Duration, err error) error {
 	return &engine.RetryError{After: d, Err: err}
 }
 
+// FailureAfter returns what becomes of a job after a run that failed with err, by the rules that
+// a [Worker] follows. A [Permanent] error sends the job to the dead letters. A [RetryAfter] error
+// gives it another run after that time. Any other error gives it another run after the delay of
+// its backoff, unless its Attempt has reached MaxAttempts: then it goes to the dead letters too.
+// The job is the one of the claim, or as the store has it while the claim holds.
+//
+// It is for a program that runs jobs without a Worker and ends their claims itself with Fail of
+// [Claimer], as the gRPC server of the package rpc does for workers in other languages. It
+// decides only, and changes nothing. With a nil err it returns the zero Failure, which no store
+// takes.
+func FailureAfter(job *Job, err error) Failure {
+	if err == nil {
+		return Failure{}
+	}
+	return failureAfter(rulesOf(job), err)
+}
+
 // PanicError is the error of a run that panicked. The job is retried like after any
 // other error. If the handler panicked with an error, PanicError wraps it.
 type PanicError struct {

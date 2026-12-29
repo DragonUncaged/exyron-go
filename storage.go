@@ -25,6 +25,20 @@ var (
 	ErrFormatMismatch = errors.New("the store holds another version of the storage format")
 )
 
+// The times that every program keeps that works on a queue. They belong to the storage format:
+// all programs that share a queue have to agree on them, in whatever language they are written.
+// [Keeper] says what each is for.
+const (
+	// ConfirmEvery is how often a program confirms each claim that it has.
+	ConfirmEvery = 20 * time.Second
+	// RecoverEvery is how often a program that works for a queue puts back the jobs of programs
+	// that are gone.
+	RecoverEvery = 30 * time.Second
+	// RecoverAfter is how long a claim holds without being confirmed. It is the time to pass to
+	// Recover.
+	RecoverAfter = 60 * time.Second
+)
+
 // Storage is what every store does. The package storagetest checks the storage contract.
 // A store with a server needs its own tests for a format version mismatch and for calls
 // that fail partway through because the connection is lost.
