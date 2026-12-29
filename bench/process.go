@@ -29,6 +29,7 @@ type bench struct {
 	programs map[version][]string
 	redis    rueidis.Client
 	machine  Machine
+	shown    map[version]bool // whose cores are in the log
 }
 
 // prepare builds the Go worker, and puts the Node worker where it finds the packages it imports. It
@@ -47,7 +48,7 @@ func prepare(ctx context.Context, address, project string) (_ *bench, err error)
 	if err != nil {
 		return nil, err
 	}
-	b := &bench{address: address, dir: dir}
+	b := &bench{address: address, dir: dir, shown: map[version]bool{}}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, b.close())
@@ -129,8 +130,14 @@ func output(ctx context.Context, name string, args ...string) (string, error) {
 
 // Machine says what the numbers were measured on, and with which versions.
 type Machine struct {
-	Processor  string `json:"processor"`
-	Cores      int    `json:"cores"`
+	Processor string `json:"processor"`
+	Cores     int    `json:"cores"` // of the machine
+	// OurCores lists the cores that this program may use, in the way of Linux, such as "0-2". Its
+	// workers have the same ones, and WorkerCores is how many they are.
+	OurCores    string `json:"ourCores"`
+	WorkerCores int    `json:"workerCores"`
+	// RedisCores lists those of Redis. It is empty if Redis is not a process of this machine.
+	RedisCores string `json:"redisCores,omitempty"`
 	Kernel     string `json:"kernel"`
 	Go         string `json:"go"`
 	Node       string `json:"node"`
@@ -140,12 +147,22 @@ type Machine struct {
 }
 
 func (b *bench) describe(ctx context.Context, project string) (Machine, error) {
-	m := Machine{Cores: runtime.NumCPU(), Go: runtime.Version()}
+	// runtime.NumCPU counts the cores that this program may use, which need not be all.
+	m := Machine{WorkerCores: runtime.NumCPU(), Go: runtime.Version()}
 	processors, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {
 		return m, err
 	}
 	m.Processor = valueOf(string(processors), "model name")
+	m.Cores = countOf(string(processors), "processor")
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return m, err
+	}
+	m.OurCores = valueOf(string(status), coresAllowed)
+	if address, err := url.Parse(b.address); err == nil {
+		m.RedisCores = coresOfRedis(address.Port())
+	}
 	kernel, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
 		return m, err
@@ -164,6 +181,104 @@ func (b *bench) describe(ctx context.Context, project string) (Machine, error) {
 	}
 	m.NodeCommit, err = output(ctx, "git", "-C", project, "rev-parse", "HEAD")
 	return m, err
+}
+
+// coresAllowed is the line in the file status of a process that lists the cores it may use.
+const coresAllowed = "Cpus_allowed_list"
+
+// coresOfRedis returns the cores that the Redis server with this port may use, or nothing if it is
+// not among the processes of this machine. A server in a container is among them.
+func coresOfRedis(port string) string {
+	names, err := filepath.Glob("/proc/[0-9]*/comm")
+	if err != nil {
+		return ""
+	}
+	var found []string
+	for _, name := range names {
+		folder := filepath.Dir(name)
+		program, err := os.ReadFile(name) //nolint:gosec // a file that the kernel writes
+		if err != nil || strings.TrimSpace(string(program)) != "redis-server" {
+			continue // Processes come and go.
+		}
+		status, err := os.ReadFile(filepath.Join(folder, "status")) //nolint:gosec // as above
+		if err != nil {
+			continue
+		}
+		cores := valueOf(string(status), coresAllowed)
+		// Redis names its process after the address that it listens on.
+		line, err := os.ReadFile(filepath.Join(folder, "cmdline")) //nolint:gosec // as above
+		if err == nil && strings.Contains(string(line), ":"+port) {
+			return cores
+		}
+		found = append(found, cores)
+	}
+	if len(found) == 1 {
+		return found[0]
+	}
+	return ""
+}
+
+// coreList reads a list of cores as Linux writes it, for example "0-2,7".
+func coreList(text string) (map[int]bool, error) {
+	const most = 1 << 16 // more than any machine has
+	cores := map[int]bool{}
+	for part := range strings.SplitSeq(text, ",") {
+		first, last, more := strings.Cut(part, "-")
+		from, err := strconv.Atoi(first)
+		to := from
+		if err == nil && more {
+			to, err = strconv.Atoi(last)
+		}
+		if err != nil || from < 0 || to < from || to > most {
+			return nil, fmt.Errorf("%q is no list of cores", text)
+		}
+		for core := from; core <= to; core++ {
+			cores[core] = true
+		}
+	}
+	return cores, nil
+}
+
+// apart reports whether Redis has its cores for itself: none that this program or a worker may use.
+func (m Machine) apart() bool {
+	ours, err := coreList(m.OurCores)
+	if err != nil {
+		return false
+	}
+	theirs, err := coreList(m.RedisCores)
+	if err != nil {
+		return false
+	}
+	for core := range theirs {
+		if ours[core] {
+			return false
+		}
+	}
+	return true
+}
+
+// cores says who may use which cores, for the log and the table.
+func (m Machine) cores() string {
+	text := fmt.Sprintf("%d cores, of which the workers and this program may use %d (%s)", m.Cores, m.WorkerCores, m.OurCores)
+	switch {
+	case m.RedisCores == "":
+		return text + "; Redis is not a process of this machine"
+	case m.apart():
+		return text + ", and Redis has others for itself (" + m.RedisCores + ")"
+	default:
+		return text + ", which Redis shares with them (" + m.RedisCores + ")"
+	}
+}
+
+// countOf returns how many lines have a name and a colon.
+func countOf(text, name string) (n int) {
+	for line := range strings.Lines(text) {
+		key, _, found := strings.Cut(line, ":")
+		if found && strings.TrimSpace(key) == name {
+			n++
+		}
+	}
+	return n
 }
 
 // valueOf returns what follows a name and a colon in the first line that has them, or nothing.
@@ -214,6 +329,10 @@ func (b *bench) startWorkers(ctx context.Context, prefix string, kind work.Kind,
 			return nil, err
 		}
 		g.members = append(g.members, p)
+		if err := b.checkCores(v, p); err != nil {
+			g.kill()
+			return nil, err
+		}
 	}
 	for _, p := range g.members {
 		line, err := p.output.ReadString('\n')
@@ -226,6 +345,24 @@ func (b *bench) startWorkers(ctx context.Context, prefix string, kind work.Kind,
 		}
 	}
 	return g, nil
+}
+
+// checkCores returns an error unless a worker may use the same cores as this program. A process gets
+// them from the one that starts it. The first worker of each version gets a line in the log.
+func (b *bench) checkCores(v version, p *process) error {
+	status, err := p.read("status")
+	if err != nil {
+		return err
+	}
+	cores := valueOf(status, coresAllowed)
+	if cores != b.machine.OurCores {
+		return fmt.Errorf("a worker of %s may use the cores %q, and this program %q", v, cores, b.machine.OurCores)
+	}
+	if !b.shown[v] {
+		b.shown[v] = true
+		fmt.Printf("  a worker of %s may use the cores %s\n", v, cores)
+	}
+	return nil
 }
 
 // begin lets the workers take jobs.

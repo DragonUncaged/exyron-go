@@ -131,10 +131,11 @@ func (a *area) until(ctx context.Context, n int) (sample, error) {
 
 // usage is what was spent up to a moment.
 type usage struct {
-	ended   int64
-	workers time.Duration // processor time
-	redis   float64       // processor time in seconds
-	scripts int64         // calls
+	ended      int64
+	workers    time.Duration // processor time
+	redis      float64       // processor time in seconds
+	scripts    int64         // calls
+	scriptTime int64         // microseconds that Redis spent inside the scripts
 }
 
 func (a *area) usage(ctx context.Context, g *group) (u usage, err error) {
@@ -148,25 +149,38 @@ func (a *area) usage(ctx context.Context, g *group) (u usage, err error) {
 	if err != nil {
 		return u, err
 	}
-	u.redis, u.scripts, err = parseUsage(info)
+	u.redis, u.scripts, u.scriptTime, err = parseUsage(info)
 	return u, err
 }
 
-// parseUsage reads the processor time of Redis in seconds, and how many scripts it has run.
-func parseUsage(info string) (seconds float64, scripts int64, err error) {
+// parseUsage reads the processor time of Redis in seconds, how many scripts it has run, and for how
+// many microseconds. Redis takes that time from the start of a script to its end, so reading a call
+// from the connection and writing the answer to it are not part of it.
+func parseUsage(info string) (seconds float64, scripts, scriptTime int64, err error) {
 	for _, name := range []string{"used_cpu_user", "used_cpu_sys"} {
 		part, err := strconv.ParseFloat(valueOf(info, name), 64)
 		if err != nil {
-			return 0, 0, fmt.Errorf("the server does not tell its %s: %w", name, err)
+			return 0, 0, 0, fmt.Errorf("the server does not tell its %s: %w", name, err)
 		}
 		seconds += part
 	}
 	// The line looks like this: cmdstat_evalsha:calls=12,usec=345,usec_per_call=28.75
-	calls, _, _ := strings.Cut(strings.TrimPrefix(valueOf(info, "cmdstat_evalsha"), "calls="), ",")
-	if scripts, err = strconv.ParseInt(calls, 10, 64); err != nil {
-		return 0, 0, fmt.Errorf("the server does not tell how many scripts it has run: %w", err)
+	missing := map[string]*int64{"calls": &scripts, "usec": &scriptTime}
+	for part := range strings.SplitSeq(valueOf(info, "cmdstat_evalsha"), ",") {
+		name, value, _ := strings.Cut(part, "=")
+		to := missing[name]
+		if to == nil {
+			continue
+		}
+		if *to, err = strconv.ParseInt(value, 10, 64); err != nil {
+			return 0, 0, 0, fmt.Errorf("the server does not tell the %s of its scripts: %w", name, err)
+		}
+		delete(missing, name)
 	}
-	return seconds, scripts, nil
+	if len(missing) > 0 {
+		return 0, 0, 0, errors.New("the server does not tell how many scripts it has run, and for how long")
+	}
+	return seconds, scripts, scriptTime, nil
 }
 
 // check returns an error unless each job was completed in its first run, with this result, and

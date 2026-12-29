@@ -233,7 +233,7 @@ func (s *Store) add(ctx context.Context, batches []*batch) error {
 func (s *Store) send(ctx context.Context, batches []*batch) []rueidis.RedisResult {
 	if len(batches) == 1 {
 		b := batches[0]
-		return []rueidis.RedisResult{s.ask(ctx, s.run(ctx, b.script, b.keys, b.args))}
+		return []rueidis.RedisResult{s.run(ctx, b.script, b.keys, b.args)}
 	}
 	return s.askAll(ctx, len(batches), func() []rueidis.RedisResult {
 		// Both scripts are loaded first. If Redis did not have one of them, the batches with the

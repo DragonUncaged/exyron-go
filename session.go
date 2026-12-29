@@ -47,8 +47,7 @@ type session struct {
 	values context.Context
 	// asking is for calls that a stop cuts short, claims for Claim, which may bring jobs and so
 	// gets a little longer, and calls for all that has to be done before the end.
-	asking, claims, calls          context.Context
-	endAsking, endClaims, endCalls context.CancelFunc
+	asking, claims, calls *phase
 
 	broken  chan struct{} // closed when the store cannot be used any more
 	changed chan struct{} // tells stop to look again
@@ -63,20 +62,21 @@ type session struct {
 }
 
 func newSession(ctx context.Context, w *Worker) *session {
+	values := context.WithoutCancel(ctx)
 	s := &session{
 		store:    w.store,
 		handlers: w.handlers,
 		onEvent:  w.config.OnEvent,
-		values:   context.WithoutCancel(ctx),
+		values:   values,
+		asking:   newPhase(values),
+		claims:   newPhase(values),
+		calls:    newPhase(values),
 		broken:   make(chan struct{}),
 		changed:  make(chan struct{}, 1),
 	}
 	s.pauser, _ = w.store.(Pauser)
 	s.waiter, _ = w.store.(Waiter)
 	s.chainer, _ = w.store.(CompleteClaimer)
-	s.asking, s.endAsking = context.WithCancel(s.values)
-	s.claims, s.endClaims = context.WithCancel(s.values)
-	s.calls, s.endCalls = context.WithCancel(s.values)
 	for _, name := range w.config.queueNames() {
 		s.queues = append(s.queues, newWorkQueue(s, name, w.config.Queues[name]))
 	}
@@ -112,7 +112,7 @@ func (s *session) spawn(f func()) {
 		defer func() {
 			if !returned {
 				s.spawn(func() {
-					sleep(s.calls, time.Second)
+					s.calls.sleep(time.Second)
 					f()
 				})
 			}
@@ -182,20 +182,13 @@ func (s *session) emit(e Event) {
 	s.onEvent(e)
 }
 
-// call gives one call of the store its time limit.
-func (s *session) call(ctx context.Context, f func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, callLimit)
-	defer cancel()
-	return f(ctx)
-}
-
 // insist repeats a call that ends claims until the store answers, for a limited time. unsure
 // says that an earlier try failed, so that it may have taken effect.
 func (s *session) insist(name, queue string, f func(ctx context.Context, unsure bool) error) error {
 	giveUp := time.Now().Add(outcomeLimit)
 	var retry pauses
 	for unsure := false; ; unsure = true {
-		err := s.call(s.calls, func(ctx context.Context) error { return f(ctx, unsure) })
+		err := s.calls.call(func(ctx context.Context) error { return f(ctx, unsure) })
 		if err == nil || errors.Is(err, ErrClaimLost) || errors.Is(err, ErrInvalidJob) {
 			return err
 		}
@@ -204,7 +197,7 @@ func (s *session) insist(name, queue string, f func(ctx context.Context, unsure 
 		}
 		s.emit(StoreFailed{Call: name, Queue: queue, Err: err})
 		pause := retry.next()
-		if time.Until(giveUp) < pause || !sleep(s.calls, pause) {
+		if time.Until(giveUp) < pause || !s.calls.sleep(pause) {
 			return err
 		}
 	}
@@ -216,7 +209,7 @@ func (s *session) repeat(name, queue string, step func(context.Context) (time.Du
 	var retry pauses
 	for {
 		var wait time.Duration
-		err := s.call(s.asking, func(ctx context.Context) (err error) {
+		err := s.asking.call(func(ctx context.Context) (err error) {
 			wait, err = step(ctx)
 			return err
 		})
@@ -229,7 +222,7 @@ func (s *session) repeat(name, queue string, step func(context.Context) (time.Du
 		default:
 			retry = pauses{}
 		}
-		if !sleep(s.asking, wait) {
+		if !s.asking.sleep(wait) {
 			return
 		}
 	}
@@ -270,9 +263,9 @@ func (s *session) promoteJobs() {
 // has ended.
 func (s *session) confirmJobs() {
 	var retry pauses
-	for wait := confirmEvery; sleep(s.calls, wait); {
+	for wait := confirmEvery; s.calls.sleep(wait); {
 		began := time.Now()
-		err := s.call(s.calls, s.confirm)
+		err := s.calls.call(s.confirm)
 		switch {
 		case s.calls.Err() != nil, err != nil && errors.Is(err, ErrStoreClosed) && s.breakOff(err):
 			return // breakOff keeps the error, or the end of the session caused it.
@@ -313,13 +306,13 @@ func (s *session) confirm(ctx context.Context) error {
 // stop ends the session. ctx is the one of Run: while it goes on, the session ends because of
 // the store, and running jobs have all the time they need.
 func (s *session) stop(ctx context.Context, limit time.Duration) error {
-	s.endAsking()
+	s.asking.end()
 	for _, q := range s.queues {
 		if waiting := q.close(); len(waiting) > 0 {
 			s.spawn(func() { q.handBack(waiting, false) })
 		}
 	}
-	lateClaims := time.AfterFunc(storeGrace, s.endClaims)
+	lateClaims := time.AfterFunc(storeGrace, s.claims.end)
 	defer lateClaims.Stop()
 
 	if ctx.Err() == nil {
@@ -333,8 +326,8 @@ func (s *session) stop(ctx context.Context, limit time.Duration) error {
 		s.interrupt()
 	}
 
-	s.endClaims()
-	s.endCalls()
+	s.claims.end()
+	s.calls.end()
 	left := func() (n int) {
 		for _, q := range s.queues {
 			n += q.leftBehind()
