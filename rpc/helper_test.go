@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/DragonUncaged/exyron-go"
 	"github.com/DragonUncaged/exyron-go/memstore"
@@ -28,10 +30,12 @@ import (
 // callers returns the callers that the tests sign in, by the token of each.
 func callers() map[string]Identity {
 	return map[string]Identity{
-		"all":    {Name: "all", AllQueues: true, CanEnqueue: true},
+		"all":    {Name: "all", AllQueues: true, CanEnqueue: true, CanWork: true},
 		"writer": {Name: "writer", Queues: []string{"mail"}, CanEnqueue: true},
 		"reader": {Name: "reader", Queues: []string{"mail"}},
+		"worker": {Name: "worker", Queues: []string{"mail"}, CanWork: true},
 		"other":  {Name: "other", Queues: []string{"bills"}, CanEnqueue: true},
+		"biller": {Name: "biller", Queues: []string{"bills"}, CanWork: true},
 		"nobody": {Name: "nobody"},
 	}
 }
@@ -135,9 +139,165 @@ func (f *faulty) JobWait(ctx context.Context, id string) (*exyron.Job, error) {
 	return f.Store.JobWait(ctx, id)
 }
 
-// polled is a store that cannot wait for a job to end, so that a call has to read its job again
-// and again.
+// polled is a store that cannot wait: not for a job to end, so that a call has to read its job
+// again and again, and not for a job to arrive, so that a fetch has to ask again and again.
 type polled struct{ exyron.Storage }
+
+// watched is the store as the side for workers of a server uses it. It counts the calls that
+// read a job, that claim jobs, and that renew or end a claim, and keeps what Fail was told. Once
+// the test says so, these calls fail, or lose their answers, or claim only when nobody waits any
+// more.
+type watched struct {
+	exyron.Storage
+
+	mu       sync.Mutex
+	made     map[string]int   // the calls, by the name of the method
+	failures []exyron.Failure // what Fail was called with
+	errs     map[string]error // what the calls of a method return in place of asking the store
+	lost     error            // what the calls return after the store did what they asked
+	late     bool             // Claim and ClaimWait take jobs only once their context is over
+}
+
+// begin counts a call, and returns the error that it is to return at once, if any.
+func (w *watched) begin(method string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.made == nil {
+		w.made = map[string]int{}
+	}
+	w.made[method]++
+	if err := w.errs[method]; err != nil {
+		return err
+	}
+	return w.errs[""]
+}
+
+// fail makes the calls of one method return err from now on, in place of asking the store. The
+// method "" stands for all of them, and a nil err lets them through again.
+func (w *watched) fail(method string, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.errs == nil {
+		w.errs = map[string]error{}
+	}
+	w.errs[method] = err
+}
+
+// answer returns what a call returns after the store has answered it with err.
+func (w *watched) answer(err error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil {
+		return w.lost
+	}
+	return err
+}
+
+// set changes how the calls behave from now on.
+func (w *watched) set(change func(*watched)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	change(w)
+}
+
+// count returns how many calls of these methods were made, or of all if none is named.
+func (w *watched) count(methods ...string) (n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for method, made := range w.made {
+		if len(methods) == 0 || slices.Contains(methods, method) {
+			n += made
+		}
+	}
+	return n
+}
+
+// failed returns what Fail was called with so far.
+func (w *watched) failed() []exyron.Failure {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.failures)
+}
+
+func (w *watched) claimsLate() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.late
+}
+
+func (w *watched) Job(ctx context.Context, id string) (*exyron.Job, error) {
+	if err := w.begin("Job"); err != nil {
+		return nil, err
+	}
+	return w.Storage.Job(ctx, id)
+}
+
+func (w *watched) Claim(ctx context.Context, queue string, limit int) ([]exyron.Claim, error) {
+	if err := w.begin("Claim"); err != nil {
+		return nil, err
+	}
+	if w.claimsLate() {
+		// A store may take a job just when its caller gives up.
+		<-ctx.Done()
+		return w.Storage.Claim(context.WithoutCancel(ctx), queue, limit)
+	}
+	return w.Storage.Claim(ctx, queue, limit)
+}
+
+func (w *watched) Complete(ctx context.Context, claim exyron.Claim, result json.RawMessage) error {
+	if err := w.begin("Complete"); err != nil {
+		return err
+	}
+	return w.answer(w.Storage.Complete(ctx, claim, result))
+}
+
+func (w *watched) Fail(ctx context.Context, claim exyron.Claim, failure exyron.Failure) error {
+	if err := w.begin("Fail"); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.failures = append(w.failures, failure)
+	w.mu.Unlock()
+	return w.answer(w.Storage.Fail(ctx, claim, failure))
+}
+
+func (w *watched) Release(ctx context.Context, claims []exyron.Claim, countAttempt bool) ([]string, error) {
+	if err := w.begin("Release"); err != nil {
+		return nil, err
+	}
+	released, err := w.Storage.Release(ctx, claims, countAttempt)
+	return released, w.answer(err)
+}
+
+func (w *watched) Confirm(ctx context.Context, claims []exyron.Claim) ([]string, error) {
+	if err := w.begin("Confirm"); err != nil {
+		return nil, err
+	}
+	lost, err := w.Storage.Confirm(ctx, claims)
+	return lost, w.answer(err)
+}
+
+// watchedWaiter is a watched store that can wait for jobs, as the store below it can.
+type watchedWaiter struct {
+	*watched
+
+	waiter exyron.Waiter
+}
+
+func (w watchedWaiter) ClaimWait(ctx context.Context, queue string, limit int) ([]exyron.Claim, error) {
+	if err := w.begin("ClaimWait"); err != nil {
+		return nil, err
+	}
+	if w.claimsLate() {
+		<-ctx.Done()
+		claims, err := w.Storage.Claim(context.WithoutCancel(ctx), queue, limit)
+		if err == nil && len(claims) == 0 {
+			err = ctx.Err()
+		}
+		return claims, err
+	}
+	return w.waiter.ClaimWait(ctx, queue, limit)
+}
 
 // reported collects what a server tells its OnError.
 type reported struct {
@@ -171,10 +331,13 @@ func (r *reported) count() int {
 
 // setup says how the server of a test differs from the usual one.
 type setup struct {
-	change func(*Config)                    // changes the Config
-	wrap   func(*faulty) exyron.Storage     // puts another store between the server and the store
-	dial   credentials.TransportCredentials // how the client connects; plaintext if nil
-	cut    bool                             // Run may return an error, which the test looks at
+	change  func(*Config)                    // changes the Config
+	wrap    func(*faulty) exyron.Storage     // puts another store between the server and the store
+	dial    credentials.TransportCredentials // how the client connects; plaintext if nil
+	cut     bool                             // Run may return an error, which the test looks at
+	store   *faulty                          // the store of another server, to share it; a new one if nil
+	workers bool                             // the server is set up for workers
+	tune    func(*keeper)                    // changes the times of the regular work for workers
 }
 
 // bench is a server in a test, with a client that is connected to it.
@@ -186,6 +349,10 @@ type bench struct {
 	listener *bufconn.Listener
 	conn     *grpc.ClientConn
 	client   queuev1.ClientServiceClient
+	worker   queuev1.WorkerServiceClient
+	// remote is the store as the side for workers of the server uses it. It is nil if the server
+	// is not set up for workers.
+	remote *watched
 	// stop stops the server and returns what Run returned. Calling it again returns the same.
 	stop func() error
 }
@@ -197,11 +364,22 @@ func start(t *testing.T, change func(*Config)) *bench {
 	return setup{change: change}.start(t)
 }
 
+// startWorkers is start for a server that is set up for workers.
+func startWorkers(t *testing.T, change func(*Config)) *bench {
+	t.Helper()
+	return setup{change: change, workers: true}.start(t)
+}
+
 func (s setup) start(t *testing.T) *bench {
 	t.Helper()
-	leaks(t)
-	b := &bench{t: t, store: &faulty{Store: memstore.New()}, seen: &reported{}}
-	t.Cleanup(func() { _ = b.store.Close() })
+	b := &bench{t: t, store: s.store, seen: &reported{}}
+	if b.store == nil {
+		// The first server of a test looks for what is left when the test ends. One that shares
+		// its store would look while the connection to the first one is still open.
+		leaks(t)
+		b.store = &faulty{Store: memstore.New()}
+		t.Cleanup(func() { _ = b.store.Close() })
+	}
 	var store exyron.Storage = b.store
 	if s.wrap != nil {
 		store = s.wrap(b.store)
@@ -211,11 +389,26 @@ func (s setup) start(t *testing.T) *bench {
 		t.Fatal(err)
 	}
 	config := Config{Authenticate: Tokens(callers()), InsecureAllowRemote: true, OnError: b.seen.add}
+	if s.workers {
+		// The same store as that of the client, seen through one that counts.
+		b.remote = &watched{Storage: store}
+		config.WorkerStore = b.remote
+		if waiter, ok := store.(exyron.Waiter); ok {
+			config.WorkerStore = watchedWaiter{watched: b.remote, waiter: waiter}
+		}
+	}
 	if s.change != nil {
 		s.change(&config)
 	}
 	if b.server, err = NewServer(client, config); err != nil {
 		t.Fatal(err)
+	}
+	if b.server.keeper != nil {
+		// A test does not wait a second for a job that is due.
+		b.server.keeper.promoteEvery = 20 * time.Millisecond
+		if s.tune != nil {
+			s.tune(b.server.keeper)
+		}
 	}
 	b.listener = bufconn.Listen(1 << 20)
 	b.stop = run(t, b.server, b.listener)
@@ -230,6 +423,7 @@ func (s setup) start(t *testing.T) *bench {
 	}
 	b.conn = b.connect(transport)
 	b.client = queuev1.NewClientServiceClient(b.conn)
+	b.worker = queuev1.NewWorkerServiceClient(b.conn)
 	return b
 }
 
@@ -271,22 +465,28 @@ func run(t *testing.T, server *Server, listener net.Listener) (stop func() error
 // work runs a worker for one queue of the store until the test ends.
 func (b *bench) work(queue string, handlers map[string]exyron.Handler) {
 	b.t.Helper()
-	worker, err := exyron.NewWorker(b.store, exyron.WorkerConfig{Queues: map[string]int{queue: 8}, ShutdownTimeout: time.Second})
+	work(b.t, b.store, queue, handlers)
+}
+
+// work runs a worker of the library for one queue of a store until the test ends.
+func work(t *testing.T, store exyron.Storage, queue string, handlers map[string]exyron.Handler) {
+	t.Helper()
+	worker, err := exyron.NewWorker(store, exyron.WorkerConfig{Queues: map[string]int{queue: 8}, ShutdownTimeout: time.Second})
 	if err != nil {
-		b.t.Fatal(err)
+		t.Fatal(err)
 	}
 	for name, handler := range handlers {
 		if err := worker.Handle(name, handler); err != nil {
-			b.t.Fatal(err)
+			t.Fatal(err)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	returned := make(chan error, 1)
 	go func() { returned <- worker.Run(ctx) }()
-	b.t.Cleanup(func() {
+	t.Cleanup(func() {
 		cancel()
 		if err := <-returned; err != nil {
-			b.t.Errorf("the worker returned %v", err)
+			t.Errorf("the worker returned %v", err)
 		}
 	})
 }
@@ -309,6 +509,104 @@ func (b *bench) stored(id string) *exyron.Job {
 		b.t.Fatalf("the store has no job %q: %v", id, err)
 	}
 	return job
+}
+
+// fetch asks for up to limit jobs of the queue "mail" as the caller "worker", and waits for up to
+// five seconds for one.
+func (b *bench) fetch(limit int32) []*queuev1.Assignment {
+	b.t.Helper()
+	response, err := b.worker.FetchJobs(as(within(b.t), "worker"), &queuev1.FetchJobsRequest{
+		Queue: "mail", MaxJobs: limit, Wait: durationpb.New(5 * time.Second),
+	})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return response.GetAssignments()
+}
+
+// fetched is the answer of a FetchJobs.
+type fetched struct {
+	jobs []*queuev1.Assignment
+	err  error
+}
+
+// fetchLater starts a FetchJobs for the queue "mail" that waits for up to 20 seconds for a job,
+// and returns where its answer arrives. ctx says who calls.
+func (b *bench) fetchLater(ctx context.Context, limit int32) <-chan fetched {
+	answer := make(chan fetched, 1)
+	go func() {
+		response, err := b.worker.FetchJobs(ctx, &queuev1.FetchJobsRequest{
+			Queue: "mail", MaxJobs: limit, Wait: durationpb.New(20 * time.Second),
+		})
+		answer <- fetched{response.GetAssignments(), err}
+	}()
+	return answer
+}
+
+// ready asks for up to limit jobs of the queue "mail" as the caller "worker", without waiting.
+func (b *bench) ready(limit int32) []*queuev1.Assignment {
+	b.t.Helper()
+	response, err := b.worker.FetchJobs(as(within(b.t), "worker"), &queuev1.FetchJobsRequest{Queue: "mail", MaxJobs: limit})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return response.GetAssignments()
+}
+
+// run adds a job to the queue "mail" and fetches it, as a worker that is about to run it.
+func (b *bench) run(changes ...func(*queuev1.NewJob)) *queuev1.Assignment {
+	b.t.Helper()
+	id := b.add(mail(changes...))
+	got := b.one()
+	if got.GetJob().GetId() != id {
+		b.t.Fatalf("FetchJobs returned the job %q, want the job %q that was just added", got.GetJob().GetId(), id)
+	}
+	return got
+}
+
+// one fetches one job of the queue "mail", which has to come within five seconds.
+func (b *bench) one() *queuev1.Assignment {
+	b.t.Helper()
+	fetched := b.fetch(1)
+	if len(fetched) != 1 {
+		b.t.Fatalf("FetchJobs returned %d jobs, want one", len(fetched))
+	}
+	return fetched[0]
+}
+
+// finish says what happened in a run, as the caller "worker", and returns the answer.
+func (b *bench) finish(outcome *queuev1.Outcome) *queuev1.FinishJobResponse {
+	b.t.Helper()
+	response, err := b.worker.FinishJob(as(within(b.t), "worker"), &queuev1.FinishJobRequest{Outcome: outcome})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return response
+}
+
+// renew renews claims as the caller "worker", and returns the IDs of the jobs that are lost.
+func (b *bench) renew(claims ...*queuev1.Claim) []string {
+	b.t.Helper()
+	response, err := b.worker.RenewJobs(as(within(b.t), "worker"), &queuev1.RenewJobsRequest{Claims: claims})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return response.GetLostJobIds()
+}
+
+// succeeded is the outcome of a run that returned a result.
+func succeeded(claim *queuev1.Claim, result string) *queuev1.Outcome {
+	return &queuev1.Outcome{Claim: claim, Result: &queuev1.Outcome_Success{Success: &queuev1.Success{ResultJson: []byte(result)}}}
+}
+
+// failed is the outcome of a run that failed.
+func failed(claim *queuev1.Claim, failure *queuev1.Failure) *queuev1.Outcome {
+	return &queuev1.Outcome{Claim: claim, Result: &queuev1.Outcome_Failure{Failure: failure}}
+}
+
+// released is the outcome of a job that is given back.
+func released(claim *queuev1.Claim, started bool) *queuev1.Outcome {
+	return &queuev1.Outcome{Claim: claim, Result: &queuev1.Outcome_Release{Release: &queuev1.Release{Started: started}}}
 }
 
 // waitFor waits until a condition holds, and fails the test if it does not within ten seconds.

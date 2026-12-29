@@ -58,7 +58,7 @@ func main() {
 This is early work and nothing is released. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
 
 - **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
-- **Workers in other languages.** A program in any language can add jobs and wait for their results over gRPC, see [Other languages](#other-languages). Running jobs still takes a worker in Go or in Node: the gRPC service for workers is missing.
+- **Workers in other languages.** A program in any language can add jobs, wait for their results and run jobs over gRPC, see [Other languages](#other-languages). A worker asks for its jobs with single calls: the stream on which they arrive by themselves is missing, and so is a test with a worker that is not written in Go.
 - Tools for the dead letters, and repeated jobs.
 
 ## Adding jobs
@@ -147,14 +147,16 @@ func TestStore(t *testing.T) {
 
 ## Other languages
 
-The module `rpc` is a gRPC server on top of a client of this library. Through it a program in any language adds one job or several, calls a job and waits for its result, waits for a job that was added before, and reads a job. The definition of the service is [rpc/proto/exyron/queue/v1/queue.proto](rpc/proto/exyron/queue/v1/queue.proto), from which the tools of each language generate a client.
+The module `rpc` is a gRPC server on top of a client and a store of this library. Through it a program in any language adds one job or several, calls a job and waits for its result, waits for a job that was added before, and reads a job. It can also run jobs: a worker fetches jobs of a queue, renews its claims on them while they run, and says for each run whether it succeeded, failed or is given back. The definition of the two services is [rpc/proto/exyron/queue/v1/queue.proto](rpc/proto/exyron/queue/v1/queue.proto), from which the tools of each language generate a client.
 
 ```go
 server, err := rpc.NewServer(client, rpc.Config{
 	Authenticate: rpc.Tokens(map[string]rpc.Identity{
-		os.Getenv("SHOP_TOKEN"): {Name: "shop", Queues: []string{"mail"}, CanEnqueue: true},
+		os.Getenv("SHOP_TOKEN"):   {Name: "shop", Queues: []string{"mail"}, CanEnqueue: true},
+		os.Getenv("MAILER_TOKEN"): {Name: "mailer", Queues: []string{"mail"}, CanWork: true},
 	}),
-	TLS: tlsConfig,
+	TLS:         tlsConfig,
+	WorkerStore: store, // the store of the client; only if workers run jobs through this server
 })
 if err != nil {
 	log.Fatal(err)
@@ -162,13 +164,14 @@ if err != nil {
 log.Fatal(server.ListenAndRun(ctx, ":50051"))
 ```
 
-- **It does not run without sign-in.** A function of yours says who a caller is, which queues it may use and whether it may add jobs. `rpc.Tokens` does that for callers with a token each. A caller that reads or awaits a job in a queue that it may not use is told that there is no such job.
+- **It does not run without sign-in.** A function of yours says who a caller is, which queues it may use, whether it may add jobs and whether it may run jobs. `rpc.Tokens` does that for callers with a token each. A caller that reads or awaits a job in a queue that it may not use is told that there is no such job.
+- **A worker follows the rules of the library without having a copy of them.** It reports a failure, and the server decides about another run, the backoff and the dead letters as a Go worker does. The server also moves the jobs that are due and puts back the jobs of workers that are gone, which such a worker cannot do.
 - **Without TLS it runs only on a loopback address or a Unix socket**, unless you say that something in front of it does the encryption.
-- **It limits** the size of a request, the jobs of one batch, and the calls that wait at the same time.
+- **It limits** the size of a request, the jobs of one batch, the claims of one renewal, and the calls that wait at the same time, with a limit of their own for the workers that wait for jobs.
 - **A status says what happened in a form for programs**, not only as text: which field of a job was refused, that an id is taken, the stored error of a job that failed.
-- **When it stops, calls that wait are told to ask another server**, and no job is lost.
+- **When it stops, calls that wait are told to ask another server**, and no job is lost. The claims that workers hold stay as they are, and another server of the same store takes them.
 
-[rpc/README.md](rpc/README.md) has the table of statuses and the rules for sign-in and TLS. It is a module of its own, so that only programs that use it need gRPC. The jobs are run by workers in Go or in Node. A caller in another language has not been tested yet.
+[rpc/README.md](rpc/README.md) has the loop of a worker and what it has to expect, the table of statuses, and the rules for sign-in and TLS. It is a module of its own, so that only programs that use it need gRPC. Still missing: the stream on which a worker gets its jobs as they arrive, a server that ends a run after its timeout, events and middleware for the runs of these workers, and a test with a caller or a worker in another language.
 
 ## Speed and memory
 

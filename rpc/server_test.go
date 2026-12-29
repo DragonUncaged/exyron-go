@@ -66,6 +66,10 @@ func TestNewServerRefuses(t *testing.T) {
 		"a negative batch":             {client, Config{Authenticate: authenticate, MaxBatchJobs: -1}},
 		"a negative number of waiters": {client, Config{Authenticate: authenticate, MaxWaitingCalls: -1}},
 		"a negative time to stop":      {client, Config{Authenticate: authenticate, StopTimeout: -time.Second}},
+		"a negative number of jobs":    {client, Config{Authenticate: authenticate, MaxFetchJobs: -1}},
+		"a negative time to wait":      {client, Config{Authenticate: authenticate, MaxFetchWait: -time.Second}},
+		"a negative number of workers": {client, Config{Authenticate: authenticate, MaxWaitingFetches: -1}},
+		"a negative number of claims":  {client, Config{Authenticate: authenticate, MaxRenewClaims: -1}},
 		"TLS without a certificate":    {client, Config{Authenticate: authenticate, TLS: &tls.Config{MinVersion: tls.VersionTLS13}}},
 		"an option that takes the place of the sign-in": {client, Config{
 			Authenticate: authenticate,
@@ -86,8 +90,14 @@ func TestNewServerRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c := server.config; c.MaxMessageBytes != DefaultMaxMessageBytes || c.MaxBatchJobs != DefaultMaxBatchJobs ||
-		c.MaxWaitingCalls != DefaultMaxWaitingCalls || c.StopTimeout != DefaultStopTimeout || c.Reflection || c.InsecureAllowRemote {
+		c.MaxWaitingCalls != DefaultMaxWaitingCalls || c.StopTimeout != DefaultStopTimeout || c.Reflection || c.InsecureAllowRemote ||
+		c.MaxFetchJobs != DefaultMaxFetchJobs || c.MaxFetchWait != DefaultMaxFetchWait ||
+		c.MaxWaitingFetches != DefaultMaxWaitingFetches || c.MaxRenewClaims != DefaultMaxRenewClaims || c.WorkerStore != nil {
 		t.Errorf("a server without settings has %+v", c)
+	}
+	if server.keeper != nil || server.fetching.limit != DefaultMaxWaitingFetches || server.waiting.limit != DefaultMaxWaitingCalls {
+		t.Errorf("a server without settings does regular work for workers, or lets %d calls wait for jobs to run and %d for jobs to end",
+			server.fetching.limit, server.waiting.limit)
 	}
 }
 
@@ -528,8 +538,19 @@ func TestHealth(t *testing.T) {
 			t.Errorf("the health of %q is %v, %v", name, response, err)
 		}
 	}
+	// The service for workers is served only by a server that is set up for them.
+	request := &grpc_health_v1.HealthCheckRequest{Service: "exyron.queue.v1.WorkerService"}
+	response, err := health.Check(as(within(t), "nobody"), request)
+	if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_NOT_SERVING {
+		t.Errorf("the health of the service for workers at a server without a store for them is %v, %v", response, err)
+	}
+	with := startWorkers(t, nil)
+	response, err = grpc_health_v1.NewHealthClient(with.conn).Check(as(within(t), "nobody"), request)
+	if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Errorf("the health of the service for workers at a server with a store for them is %v, %v", response, err)
+	}
 	// The health service needs the sign-in like every call.
-	_, err := health.Check(within(t), &grpc_health_v1.HealthCheckRequest{})
+	_, err = health.Check(within(t), &grpc_health_v1.HealthCheckRequest{})
 	wantStatus(t, err, codes.Unauthenticated, queuev1.ErrorReason_ERROR_REASON_NOT_SIGNED_IN)
 	watch, err := health.Watch(within(t), &grpc_health_v1.HealthCheckRequest{})
 	if err == nil {
