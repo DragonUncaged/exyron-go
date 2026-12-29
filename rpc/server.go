@@ -48,6 +48,9 @@ const (
 	// DefaultMaxRenewClaims is how many claims one RenewJobs may have unless the Config says
 	// otherwise.
 	DefaultMaxRenewClaims = 1000
+	// DefaultMaxWorkerQueues is for how many queues the server does the regular work of workers
+	// at the same time unless the Config says otherwise.
+	DefaultMaxWorkerQueues = 1000
 )
 
 // Config says how a [Server] works. Only Authenticate has to be set.
@@ -112,8 +115,8 @@ type Config struct {
 	//
 	// While the server runs, it also does the regular work for this store that a [exyron.Worker]
 	// does: it moves the jobs that are due to their queues, and for the queues that workers call
-	// it for, it puts back the jobs of workers that are gone. The store still belongs to the
-	// caller, who closes it after [Server.Run] has returned.
+	// it for, it puts back the jobs of workers that are gone, see MaxWorkerQueues. The store
+	// still belongs to the caller, who closes it after [Server.Run] has returned.
 	WorkerStore exyron.Storage
 
 	// MaxFetchJobs is how many jobs one FetchJobs hands out at most. A worker that asks for more
@@ -140,8 +143,24 @@ type Config struct {
 	// MaxRenewClaims is how many claims one RenewJobs may have. More are refused with
 	// RESOURCE_EXHAUSTED, and none is renewed. Zero means [DefaultMaxRenewClaims]. The server
 	// reads the job of each claim, to check its queue, so a call costs the store that many reads
-	// and one more call.
+	// and one more call. The store for Redis checks the queues too, with one more round trip.
 	MaxRenewClaims int
+
+	// MaxWorkerQueues is for how many queues the server puts back the jobs of workers that are
+	// gone at the same time. It learns of a queue from the calls of workers, and lets go of it
+	// five minutes after the last one. Zero means [DefaultMaxWorkerQueues].
+	//
+	// At the limit, a FetchJobs for one more queue is refused with RESOURCE_EXHAUSTED and
+	// ERROR_REASON_TOO_MANY_QUEUES, and claims nothing: the server would hand out jobs that it
+	// does not put back when their worker is gone. For a queue that it looks after already,
+	// everything goes on. RenewJobs and FinishJob are never refused for this. A claim on a job of
+	// one more queue is renewed and ended as always, but the server does not begin to look after
+	// that queue, so the job of a worker that is gone is put back by another program that works
+	// for the queue, or by this server once it has room and a worker fetches from the queue.
+	//
+	// Each queue costs the store one call every 30 seconds, and a caller that may run the jobs
+	// of every queue can name as many queues as it likes.
+	MaxWorkerQueues int
 
 	// Reflection turns on the reflection service of gRPC, with which tools like grpcurl list the
 	// methods and read the definition. It is off unless this is set, and it needs the sign-in
@@ -202,7 +221,8 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 	case config.Authenticate == nil:
 		return nil, errors.New("a server needs Authenticate: it does not run without sign-in")
 	case config.MaxMessageBytes < 0, config.MaxBatchJobs < 0, config.MaxWaitingCalls < 0, config.StopTimeout < 0,
-		config.MaxFetchJobs < 0, config.MaxFetchWait < 0, config.MaxWaitingFetches < 0, config.MaxRenewClaims < 0:
+		config.MaxFetchJobs < 0, config.MaxFetchWait < 0, config.MaxWaitingFetches < 0, config.MaxRenewClaims < 0,
+		config.MaxWorkerQueues < 0:
 		return nil, errors.New("a limit of the server is negative")
 	case config.TLS != nil && len(config.TLS.Certificates) == 0 && config.TLS.GetCertificate == nil && config.TLS.GetConfigForClient == nil:
 		return nil, errors.New("the TLS of the server has no certificate")
@@ -230,6 +250,9 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 	}
 	if config.MaxRenewClaims == 0 {
 		config.MaxRenewClaims = DefaultMaxRenewClaims
+	}
+	if config.MaxWorkerQueues == 0 {
+		config.MaxWorkerQueues = DefaultMaxWorkerQueues
 	}
 	s := &Server{
 		config:   config,
@@ -275,7 +298,7 @@ func NewServer(client *exyron.Client, config Config) (*Server, error) {
 	}
 	serving := grpc_health_v1.HealthCheckResponse_NOT_SERVING
 	if config.WorkerStore != nil {
-		s.keeper = newKeeper(config.WorkerStore, report.report)
+		s.keeper = newKeeper(config.WorkerStore, report.report, config.MaxWorkerQueues)
 		remote.store, remote.keeper = config.WorkerStore, s.keeper
 		remote.waiter, _ = config.WorkerStore.(exyron.Waiter)
 		serving = grpc_health_v1.HealthCheckResponse_SERVING

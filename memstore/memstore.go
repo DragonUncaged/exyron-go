@@ -356,10 +356,10 @@ func (s *Store) Release(ctx context.Context, claims []exyron.Claim, countAttempt
 	defer s.mu.Unlock()
 	var released []string
 	for _, claim := range claims {
-		r := s.end(claim)
-		if r == nil {
+		if s.named(claim) == nil {
 			continue
 		}
+		r := s.end(claim)
 		if countAttempt {
 			r.job.Attempt++
 		}
@@ -378,7 +378,7 @@ func (s *Store) Confirm(ctx context.Context, claims []exyron.Claim) ([]string, e
 	var lost []string
 	now := time.Now()
 	for _, claim := range claims {
-		if r := s.held(claim); r != nil {
+		if r := s.named(claim); r != nil {
 			r.confirmed = now
 		} else {
 			lost = append(lost, claim.Job.ID)
@@ -572,6 +572,16 @@ func (s *Store) delay(r *record) {
 func (s *Store) held(claim exyron.Claim) *record {
 	r := s.jobs[claim.Job.ID]
 	if r == nil || r.job.Status != exyron.StatusActive || r.token != claim.Token {
+		return nil
+	}
+	return r
+}
+
+// named is like held, and also returns nil for a claim that names another queue than the one its
+// job is in. Confirm and Release go by it. Complete and Fail do not use the queue of a claim.
+func (s *Store) named(claim exyron.Claim) *record {
+	r := s.held(claim)
+	if r == nil || r.job.Queue != claim.Job.Queue {
 		return nil
 	}
 	return r

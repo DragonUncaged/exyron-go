@@ -31,6 +31,7 @@ func outcomePromises() []promise {
 		{"Release/only held jobs", "Release puts back only the jobs that the caller has, and says which", releaseOnlyHeld},
 		{"Token/wrong", "a claim under another token is refused, and changes nothing", wrongToken},
 		{"Token/unknown job", "a claim on a job that is not in the store is refused, and creates none", unknownJob},
+		{"Token/wrong queue", "a claim that names another queue than the one its job is in is not held: Confirm returns its job as lost, Release leaves it, and nothing changes in either queue", wrongQueue},
 		{"Token/one outcome", "only one of several calls that end a claim at once succeeds", oneOutcome},
 	}
 	for _, end := range []struct {
@@ -381,6 +382,50 @@ func unknownJob(c *check) {
 	c.is(err, exyron.ErrJobNotFound, "Job")
 	if claims := c.claim(1); len(claims) > 0 {
 		c.broken("there is a job to claim now")
+	}
+}
+
+func wrongQueue(c *check) {
+	held, beside := c.held(), c.held()
+	other := c.queue + " other"
+	job := *held.Job
+	job.Queue = other
+	wrong := exyron.Claim{Job: &job, Token: held.Token} // the right token, and a queue that is not the job's
+	before := c.read(held.Job.ID)
+
+	// A claim that is held is in the same call, and is confirmed all the same.
+	lost, err := c.store.Confirm(c.ctx, []exyron.Claim{wrong, beside})
+	if err != nil || !slices.Equal(lost, []string{held.Job.ID}) {
+		c.broken("Confirm returned the ids %q and the error %v, want only the id of the job whose claim names another queue, %q", lost, err, held.Job.ID)
+	}
+	// Had the claim been confirmed in the queue that it names, this would take the job back there.
+	if recovered, err := c.store.Recover(c.ctx, other, 0); err != nil || len(recovered) > 0 {
+		c.broken("after that, Recover for the queue that the claim names returned the ids %q and the error %v, want none", recovered, err)
+	}
+	for _, count := range []bool{false, true} {
+		if released, err := c.store.Release(c.ctx, []exyron.Claim{wrong}, count); err != nil || len(released) > 0 {
+			c.broken("Release, counting an attempt: %t, returned the ids %q and the error %v, want none", count, released, err)
+		}
+	}
+	if diff := differences(c.read(held.Job.ID), before); diff != "" {
+		c.broken("the calls changed the job:\n%s", diff)
+	}
+	for _, queue := range []string{other, c.queue} {
+		if claims, err := c.store.Claim(c.ctx, queue, 10); err != nil || len(claims) > 0 {
+			c.broken("after that, Claim from the queue %q returned %d jobs and the error %v, want none: both jobs are still active", queue, len(claims), err)
+		}
+	}
+
+	// The claim as it was handed out still holds.
+	if lost, err := c.store.Confirm(c.ctx, []exyron.Claim{held, beside}); err != nil || len(lost) > 0 {
+		c.broken("Confirm of the claims as they were handed out returned the ids %q and the error %v, want none", lost, err)
+	}
+	released, err := c.store.Release(c.ctx, []exyron.Claim{held}, false)
+	if err != nil || !slices.Equal(released, []string{held.Job.ID}) {
+		c.stop("Release of the claim as it was handed out returned the ids %q and the error %v, want %q", released, err, held.Job.ID)
+	}
+	if again := c.claimOne(); again.Job.ID != held.Job.ID || again.Job.Attempt != held.Job.Attempt {
+		c.broken("then the job %q was handed out in attempt %d, want the job %q in attempt %d", again.Job.ID, again.Job.Attempt, held.Job.ID, held.Job.Attempt)
 	}
 }
 

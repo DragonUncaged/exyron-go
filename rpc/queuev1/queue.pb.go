@@ -215,6 +215,11 @@ const (
 	// ERROR_REASON_WORKERS_NOT_SERVED comes with UNIMPLEMENTED: this server is not set up for
 	// programs that run jobs, so it serves no method of WorkerService.
 	ErrorReason_ERROR_REASON_WORKERS_NOT_SERVED ErrorReason = 14
+	// ERROR_REASON_TOO_MANY_QUEUES comes with RESOURCE_EXHAUSTED: a FetchJobs names a queue that
+	// the server does not look after yet, while it looks after as many queues for workers as it
+	// may. No job was claimed. Ask another server of the same store, or ask again later: the
+	// server lets go of a queue five minutes after the last call of a worker for it.
+	ErrorReason_ERROR_REASON_TOO_MANY_QUEUES ErrorReason = 15
 )
 
 // Enum value maps for ErrorReason.
@@ -235,6 +240,7 @@ var (
 		12: "ERROR_REASON_SERVER_STOPPING",
 		13: "ERROR_REASON_INVALID_REQUEST",
 		14: "ERROR_REASON_WORKERS_NOT_SERVED",
+		15: "ERROR_REASON_TOO_MANY_QUEUES",
 	}
 	ErrorReason_value = map[string]int32{
 		"ERROR_REASON_UNSPECIFIED":        0,
@@ -252,6 +258,7 @@ var (
 		"ERROR_REASON_SERVER_STOPPING":    12,
 		"ERROR_REASON_INVALID_REQUEST":    13,
 		"ERROR_REASON_WORKERS_NOT_SERVED": 14,
+		"ERROR_REASON_TOO_MANY_QUEUES":    15,
 	}
 )
 
@@ -2533,7 +2540,7 @@ const file_exyron_queue_v1_queue_proto_rawDesc = "" +
 	"\x11JOB_STATUS_ACTIVE\x10\x03\x12\x18\n" +
 	"\x14JOB_STATUS_COMPLETED\x10\x04\x12\x15\n" +
 	"\x11JOB_STATUS_FAILED\x10\x05\x12\x13\n" +
-	"\x0fJOB_STATUS_DEAD\x10\x06*\xf2\x03\n" +
+	"\x0fJOB_STATUS_DEAD\x10\x06*\x94\x04\n" +
 	"\vErrorReason\x12\x1c\n" +
 	"\x18ERROR_REASON_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18ERROR_REASON_INVALID_JOB\x10\x01\x12\x1b\n" +
@@ -2550,7 +2557,8 @@ const file_exyron_queue_v1_queue_proto_rawDesc = "" +
 	"\x1dERROR_REASON_TOO_MANY_WAITING\x10\v\x12 \n" +
 	"\x1cERROR_REASON_SERVER_STOPPING\x10\f\x12 \n" +
 	"\x1cERROR_REASON_INVALID_REQUEST\x10\r\x12#\n" +
-	"\x1fERROR_REASON_WORKERS_NOT_SERVED\x10\x0e*e\n" +
+	"\x1fERROR_REASON_WORKERS_NOT_SERVED\x10\x0e\x12 \n" +
+	"\x1cERROR_REASON_TOO_MANY_QUEUES\x10\x0f*e\n" +
 	"\fOutcomeState\x12\x1d\n" +
 	"\x19OUTCOME_STATE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14OUTCOME_STATE_STORED\x10\x01\x12\x1c\n" +

@@ -113,6 +113,12 @@ type Claim struct {
 	// Job is the job as it was stored by the claim: active, with a new StartedAt. When a
 	// store is given the claim again, it uses only the ID and the Queue, so those must
 	// stay as they are.
+	//
+	// A claim whose Queue is not the queue that its job is in is a claim that the caller does
+	// not have, whatever its token: Confirm returns its job as lost, Release does not return
+	// it, and neither changes anything, in either queue. Complete, Fail and CompleteAndClaim
+	// do not use the Queue. They go by the ID and the token, and the job is ended in the
+	// queue that it is in.
 	Job *Job
 	// Token proves that the caller has the job. It is new for each claim, including
 	// claims made in another store or after the data was replaced. Any text may be in
@@ -182,7 +188,8 @@ type Claimer interface {
 	// of those that arrived after it. With countAttempt, its Attempt goes up by one.
 	//
 	// It returns the ids of the jobs that it put back, in any order. A claim that the
-	// caller no longer has is left out and is no error, so a second call returns none.
+	// caller no longer has is left out and is no error, so a second call returns none. So
+	// is a claim that names another queue than the one its job is in, see [Claim].
 	Release(ctx context.Context, claims []Claim, countAttempt bool) (released []string, err error)
 }
 
@@ -193,7 +200,8 @@ type Keeper interface {
 	// repeated at any time.
 	//
 	// It returns the ids of the jobs that the caller no longer has, in any order. They
-	// are not confirmed, and that is no error.
+	// are not confirmed, and that is no error. The job of a claim that names another queue
+	// than the one it is in is among them, see [Claim].
 	Confirm(ctx context.Context, claims []Claim) (lost []string, err error)
 
 	// Recover puts back the active jobs of a queue whose claims were neither made nor

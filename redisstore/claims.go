@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -240,14 +241,22 @@ func (s *Store) endClaim(ctx context.Context, script script, id string, args []s
 }
 
 // Release implements [exyron.Claimer].
+//
+// It first reads the queue of each job, in one round trip for all claims, and leaves out the
+// claims that name another queue. So no key is written of a queue that a job is not in.
 func (s *Store) Release(ctx context.Context, claims []exyron.Claim, countAttempt bool) ([]string, error) {
 	if err := s.open(ctx); err != nil {
 		return nil, err
 	}
+	claims, _, err := s.inOwnQueue(ctx, claims)
+	if err != nil {
+		return nil, fmt.Errorf("redisstore: release: %w", err)
+	}
 	return s.release(ctx, claims, countAttempt)
 }
 
-// release is like Release, and also works while the store is being closed.
+// release is like Release, for claims that are known to name the queues of their jobs. It also
+// works while the store is being closed.
 func (s *Store) release(ctx context.Context, claims []exyron.Claim, countAttempt bool) ([]string, error) {
 	count := "0"
 	if countAttempt {
@@ -268,11 +277,18 @@ func (s *Store) release(ctx context.Context, claims []exyron.Claim, countAttempt
 }
 
 // Confirm implements [exyron.Keeper].
+//
+// It first reads the queue of each job, in one round trip for all claims. A claim that names
+// another queue is lost, and no key of that queue is written. The other claims are then
+// confirmed as before, with one round trip for each queue.
 func (s *Store) Confirm(ctx context.Context, claims []exyron.Claim) ([]string, error) {
 	if err := s.open(ctx); err != nil {
 		return nil, err
 	}
-	var lost []string
+	claims, lost, err := s.inOwnQueue(ctx, claims)
+	if err != nil {
+		return nil, fmt.Errorf("redisstore: confirm: %w", err)
+	}
 	for queue, held := range byQueue(claims) {
 		keys := []string{s.names.of(queue).active, s.names.jobPrefix}
 		ids, err := s.askAgain(ctx, func() rueidis.RedisResult {
@@ -284,6 +300,52 @@ func (s *Store) Confirm(ctx context.Context, claims []exyron.Claim) ([]string, e
 		lost = append(lost, ids...)
 	}
 	return lost, nil
+}
+
+// inOwnQueue returns the claims that name the queue which their job is stored with, and the ids of
+// the jobs of all other claims: those that name another queue, and those whose job is not there.
+// It reads the queues of all jobs in one round trip, and once more if there was no answer.
+//
+// confirmJobs and returnHeldJobs compare the status and the token of a job, and then write into
+// the keys of the queue that they are given. The scripts are the storage format, which the Node
+// version shares, so the queue is compared here before they run.
+//
+// Reading first and running the script after is safe, though the two are not one step. The queue
+// of a stored job never changes: it is written when the job is added, no script writes it again,
+// and FORMAT.md forbids every program to. And a script changes something only for a job that is
+// active under the token of the claim, which was given out once, by the claim that made the job
+// active. So the job that the script finds under that token is the one whose queue was read. If
+// the job has gone or was claimed again in between, the script refuses the claim itself.
+func (s *Store) inOwnQueue(ctx context.Context, claims []exyron.Claim) (own []exyron.Claim, others []string, err error) {
+	if len(claims) == 0 {
+		return nil, nil, nil
+	}
+	read := func() []rueidis.RedisResult {
+		return s.askAll(ctx, len(claims), func() []rueidis.RedisResult {
+			commands := make([]rueidis.Completed, len(claims))
+			for i, claim := range claims {
+				commands[i] = s.client.B().Hget().Key(s.names.job(claim.Job.ID)).Field("queue").Build()
+			}
+			return s.client.DoMulti(ctx, commands...)
+		})
+	}
+	replies := read()
+	if slices.ContainsFunc(replies, hasNoAnswer) {
+		replies = read()
+	}
+	own = make([]exyron.Claim, 0, len(claims))
+	for i, reply := range replies {
+		queue, err := reply.ToString()
+		switch {
+		case err == nil && queue == claims[i].Job.Queue:
+			own = append(own, claims[i])
+		case err == nil || rueidis.IsRedisNil(err): // Without a queue there is no such job.
+			others = append(others, claims[i].Job.ID)
+		default:
+			return nil, nil, err
+		}
+	}
+	return own, others, nil
 }
 
 // byQueue returns the id and the token of each claim, one after the other, for each queue.

@@ -716,12 +716,16 @@ func TestClaimsOfOthers(t *testing.T) {
 		t.Errorf("after claims that the caller did not have, RenewJobs for the real ones returned %v, %v", renewed, err)
 	}
 
-	// Why the server reads the job of each claim: the store in memory takes the queue of a claim
-	// as it is given, and holds a claim that names another queue than the one its job is in. It
-	// does know a token of another job.
+	// The server reads the job of each claim and does not count on the store, which can be one of
+	// somebody else. The stores of this library know such claims too: the one in memory does not
+	// renew a claim that names another queue than the one its job is in, nor one with the token
+	// of another job.
 	wrongQueue := exyron.Claim{Job: &exyron.Job{ID: mailID, Queue: "bills"}, Token: letter.GetToken()}
-	if lost, err := b.store.Confirm(t.Context(), []exyron.Claim{wrongQueue}); err != nil || len(lost) != 0 {
-		t.Errorf("the store in memory answered a claim that names another queue with %q, %v; if it knows such a claim now, say so in the documentation", lost, err)
+	if lost, err := b.store.Confirm(t.Context(), []exyron.Claim{wrongQueue}); err != nil || !slices.Equal(lost, []string{mailID}) {
+		t.Errorf("the store in memory answered a claim that names another queue with %q, %v, want the claim lost", lost, err)
+	}
+	if back, err := b.store.Release(t.Context(), []exyron.Claim{wrongQueue}, true); err != nil || len(back) != 0 {
+		t.Errorf("the store in memory gave back the job of a claim that names another queue: %q, %v", back, err)
 	}
 	wrongToken := exyron.Claim{Job: &exyron.Job{ID: mailID, Queue: "mail"}, Token: bill.GetToken()}
 	if lost, err := b.store.Confirm(t.Context(), []exyron.Claim{wrongToken}); err != nil || !slices.Equal(lost, []string{mailID}) {
@@ -892,6 +896,97 @@ func TestWorkerLimits(t *testing.T) {
 			t.Errorf("a renewal at the limit lost %q", lost)
 		}
 	})
+
+	t.Run("the queues that the server looks after", func(t *testing.T) {
+		b := setup{
+			workers: true,
+			change:  func(config *Config) { config.MaxWorkerQueues = 1 },
+			tune:    func(k *keeper) { k.recoverEvery = 20 * time.Millisecond },
+		}.start(t)
+		ctx := as(within(t), "all") // This caller may run the jobs of every queue.
+		bills := func(job *queuev1.NewJob) { job.Options.Queue = "bills" }
+		fetch := func(queue string) (*queuev1.FetchJobsResponse, error) {
+			return b.worker.FetchJobs(ctx, &queuev1.FetchJobsRequest{Queue: queue, MaxJobs: 1})
+		}
+		b.add(mail())
+		billID := b.add(mail(bills))
+		letter, err := fetch("mail")
+		if err != nil || len(letter.GetAssignments()) != 1 {
+			t.Fatalf("FetchJobs for the first queue returned %v, %v", letter, err)
+		}
+
+		// The server looks after one queue now, which is all it may. A call for one more queue is
+		// refused, with a time to wait or without, and claims nothing.
+		asked := b.remote.count("Claim", "ClaimWait")
+		for _, wait := range []*durationpb.Duration{nil, durationpb.New(5 * time.Second)} {
+			_, err := b.worker.FetchJobs(ctx, &queuev1.FetchJobsRequest{Queue: "bills", MaxJobs: 1, Wait: wait})
+			wantStatus(t, err, codes.ResourceExhausted, queuev1.ErrorReason_ERROR_REASON_TOO_MANY_QUEUES)
+		}
+		if now := b.remote.count("Claim", "ClaimWait"); now != asked {
+			t.Errorf("a call for a queue that the server cannot look after made it ask the store for jobs %d times", now-asked)
+		}
+		if stored := b.stored(billID); stored.Status != exyron.StatusPending {
+			t.Errorf("after the refused calls the job of the other queue is %s", stored.Status)
+		}
+
+		// The queue that the server looks after goes on as before.
+		b.add(mail())
+		if more, err := fetch("mail"); err != nil || len(more.GetAssignments()) != 1 {
+			t.Errorf("at the limit, FetchJobs for the queue that the server looks after returned %v, %v", more, err)
+		}
+
+		// A job of the other queue that was handed out elsewhere, as by another server of the same
+		// store: its claim is renewed and ended here all the same, and the server does not begin
+		// to look after its queue.
+		elsewhere, err := b.store.Claim(t.Context(), "bills", 1)
+		if err != nil || len(elsewhere) != 1 || elsewhere[0].Job.ID != billID {
+			t.Fatalf("the job of the other queue is claimed as %v, %v", elsewhere, err)
+		}
+		bill := &queuev1.Claim{JobId: billID, Queue: "bills", Token: elsewhere[0].Token}
+		renewed, err := b.worker.RenewJobs(ctx, &queuev1.RenewJobsRequest{
+			Claims: []*queuev1.Claim{bill, letter.GetAssignments()[0].GetClaim()},
+		})
+		if err != nil || len(renewed.GetLostJobIds()) != 0 {
+			t.Errorf("at the limit, RenewJobs returned %v, %v, want both claims renewed", renewed, err)
+		}
+		done, err := b.worker.FinishJob(ctx, &queuev1.FinishJobRequest{Outcome: succeeded(bill, `"paid"`)})
+		if err != nil || done.GetState() != queuev1.OutcomeState_OUTCOME_STATE_STORED {
+			t.Errorf("at the limit, FinishJob returned %v, %v, want the outcome stored", done, err)
+		}
+		if stored := b.stored(billID); stored.Status != exyron.StatusCompleted {
+			t.Errorf("after FinishJob the job of the other queue is %s", stored.Status)
+		}
+		k := b.server.keeper
+		if n := k.count(); n != 1 {
+			t.Errorf("after claims on jobs of one more queue the server looks after %d queues, want the one", n)
+		}
+		if _, err := fetch("bills"); err == nil {
+			t.Error("after claims on jobs of one more queue, FetchJobs for that queue is no longer refused")
+		}
+
+		// There is room again once the server has forgotten the queue, which takes five minutes
+		// without a call for it. The test shortens that only now, so that the queue was not
+		// forgotten on the way here. The keeper reads the time under this lock.
+		second := b.add(mail(bills))
+		k.mu.Lock()
+		k.forgetAfter = 150 * time.Millisecond
+		k.mu.Unlock()
+		var got *queuev1.FetchJobsResponse
+		waitFor(t, "the server has room for another queue", func() bool {
+			var err error
+			if got, err = fetch("bills"); err != nil {
+				wantStatus(t, err, codes.ResourceExhausted, queuev1.ErrorReason_ERROR_REASON_TOO_MANY_QUEUES)
+				return false
+			}
+			return true
+		})
+		if jobs := got.GetAssignments(); len(jobs) != 1 || jobs[0].GetJob().GetId() != second {
+			t.Errorf("once there was room, FetchJobs for the other queue returned %v, want the job %q", got, second)
+		}
+		if b.seen.count() != 0 {
+			t.Errorf("the server reported %d errors", b.seen.count())
+		}
+	})
 }
 
 // TestStopWhileWorkersWait checks the stop of a server with workers: those that wait for jobs are
@@ -1027,7 +1122,7 @@ func TestFetchEndsWithTheCaller(t *testing.T) {
 	store := memstore.New()
 	defer func() { _ = store.Close() }()
 	w := &workers{
-		store: store, waiter: store, keeper: newKeeper(store, func(context.Context, error) {}),
+		store: store, waiter: store, keeper: newKeeper(store, func(context.Context, error) {}, DefaultMaxWorkerQueues),
 		fetching: newCalls(0), waits: &pending{}, maxJobs: 10, maxWait: time.Minute, maxRenew: 10,
 	}
 	signed := withIdentity(t.Context(), Identity{AllQueues: true, CanWork: true})

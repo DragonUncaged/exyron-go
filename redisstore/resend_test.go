@@ -262,6 +262,32 @@ func TestCutConfirm(t *testing.T) {
 	})
 }
 
+// Confirm and Release read the queues of their jobs before the script runs. That is a read, so it
+// is made again when its answer is lost, and the call goes on.
+func TestCutReadOfQueues(t *testing.T) {
+	eachCut(t, func(t *testing.T, l lossy, ran bool) {
+		l.add(l.direct)
+		held := []exyron.Claim{l.claim(l.direct)}
+		l.ok(l.during("HGET", ran, func() error {
+			lost, err := l.store.Confirm(t.Context(), held)
+			if len(lost) != 0 {
+				t.Errorf("Confirm returned %q, want none lost", lost)
+			}
+			return err
+		}))
+		l.ok(l.during("HGET", ran, func() error {
+			released, err := l.store.Release(t.Context(), held, true)
+			if len(released) != 1 {
+				t.Errorf("Release returned %q, want the one job", released)
+			}
+			return err
+		}))
+		if got := l.claim(l.direct).Job.Attempt; got != 2 {
+			t.Errorf("the job is in attempt %d, want 2", got)
+		}
+	})
+}
+
 func TestCutPause(t *testing.T) {
 	eachCut(t, func(t *testing.T, l lossy, ran bool) {
 		ctx := t.Context()

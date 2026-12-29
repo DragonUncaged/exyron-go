@@ -70,6 +70,7 @@ func TestNewServerRefuses(t *testing.T) {
 		"a negative time to wait":      {client, Config{Authenticate: authenticate, MaxFetchWait: -time.Second}},
 		"a negative number of workers": {client, Config{Authenticate: authenticate, MaxWaitingFetches: -1}},
 		"a negative number of claims":  {client, Config{Authenticate: authenticate, MaxRenewClaims: -1}},
+		"a negative number of queues":  {client, Config{Authenticate: authenticate, MaxWorkerQueues: -1}},
 		"TLS without a certificate":    {client, Config{Authenticate: authenticate, TLS: &tls.Config{MinVersion: tls.VersionTLS13}}},
 		"an option that takes the place of the sign-in": {client, Config{
 			Authenticate: authenticate,
@@ -92,7 +93,8 @@ func TestNewServerRefuses(t *testing.T) {
 	if c := server.config; c.MaxMessageBytes != DefaultMaxMessageBytes || c.MaxBatchJobs != DefaultMaxBatchJobs ||
 		c.MaxWaitingCalls != DefaultMaxWaitingCalls || c.StopTimeout != DefaultStopTimeout || c.Reflection || c.InsecureAllowRemote ||
 		c.MaxFetchJobs != DefaultMaxFetchJobs || c.MaxFetchWait != DefaultMaxFetchWait ||
-		c.MaxWaitingFetches != DefaultMaxWaitingFetches || c.MaxRenewClaims != DefaultMaxRenewClaims || c.WorkerStore != nil {
+		c.MaxWaitingFetches != DefaultMaxWaitingFetches || c.MaxRenewClaims != DefaultMaxRenewClaims ||
+		c.MaxWorkerQueues != DefaultMaxWorkerQueues || c.WorkerStore != nil {
 		t.Errorf("a server without settings has %+v", c)
 	}
 	if server.keeper != nil || server.fetching.limit != DefaultMaxWaitingFetches || server.waiting.limit != DefaultMaxWaitingCalls {
