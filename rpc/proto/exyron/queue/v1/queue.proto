@@ -81,8 +81,8 @@ message NewJob {
 }
 
 // EnqueueOptions are the settings of a job that is added. A value that cannot be used is refused
-// with INVALID_ARGUMENT, and nothing is rounded to the nearest allowed value, except that
-// durations and the time of the first run are stored in whole milliseconds, rounded up.
+// with INVALID_ARGUMENT: nothing is changed to the nearest value that can. Times are kept to the
+// millisecond: the time of the first run is rounded up, and the deadline down.
 message EnqueueOptions {
   // queue is the queue in which the job waits. Empty means the queue that has the name of the
   // job. It cannot be "job" or "lock". Only a worker that works for this queue runs the job.
@@ -308,7 +308,9 @@ message ErrorDetail {
   // job_ids are the ids of the jobs that the store was asked about: one for Enqueue, Call,
   // AwaitJob and GetJob, and for EnqueueBatch one for each job of the request, in its order. So
   // they are there when it is open whether the jobs were added. They are missing if the call
-  // failed before it went to the store.
+  // failed before it went to the store, and if they are longer than 2048 bytes together, because
+  // some gRPC libraries take no status of more than 8 KiB. To be able to send a large batch
+  // again, give its jobs ids.
   repeated string job_ids = 2;
 
   // field names the field of the request that was refused, such as "job.options.timeout" or
@@ -320,7 +322,8 @@ message ErrorDetail {
   JobStatus job_status = 4;
 
   // job_error is the error that is stored with the job, with ERROR_REASON_JOB_FAILED. Unset if
-  // none is stored.
+  // none is stored. Of a message of more than 1024 bytes, and of a code or a category of more
+  // than 256, only the start is here. GetJob returns all of it.
   JobError job_error = 5;
 }
 
@@ -374,8 +377,9 @@ enum ErrorReason {
   // the server allows. Nothing was added. Ask again later.
   ERROR_REASON_TOO_MANY_WAITING = 11;
 
-  // ERROR_REASON_SERVER_STOPPING comes with UNAVAILABLE: the server stops. The job is as it
-  // was. Ask again, at another server of the same store.
+  // ERROR_REASON_SERVER_STOPPING comes with UNAVAILABLE: the server stops. No job is lost or
+  // changed by that. A call that had added or found its job has the id in job_ids, and AwaitJob
+  // waits for the job at another server of the same store. A Call without one added nothing.
   ERROR_REASON_SERVER_STOPPING = 12;
 }
 

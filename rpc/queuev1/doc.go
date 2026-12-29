@@ -6,6 +6,6 @@
 // itself. This one is for the server in the package rpc, and for a Go program that can only reach
 // such a server, which gets a client from [NewClientServiceClient].
 //
-// Everything but this file is generated. Change the definition, never the code: the files
-// buf.yaml and buf.gen.yaml beside the definition say how the code is made.
+// The other files of this package are made from the definition by a program, and are never
+// changed by hand. The files buf.yaml and buf.gen.yaml of the module say how they are made.
 package queuev1

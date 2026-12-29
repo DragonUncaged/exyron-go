@@ -34,17 +34,20 @@ func (i Identity) allows(queue string) bool {
 }
 
 // Authenticator decides who a caller is. The server asks it once for each call, before anything
-// else happens, with the context of the call and the full name of the method, such as
-// "/exyron.queue.v1.ClientService/Enqueue". The context has what the caller sent, which
+// is done with the request, with the context of the call and the full name of the method, such
+// as "/exyron.queue.v1.ClientService/Enqueue". The context has what the caller sent, which
 // [BearerToken] reads, and how it is connected, which [ClientCertificate] reads.
 //
 // An error means that the caller is not let in. The caller gets the status UNAUTHENTICATED
 // without the text of the error. If the error is a status of the gRPC status package, the caller
 // gets that status in its place.
 //
-// The calls of the health service and of reflection are asked about too. A load balancer that
-// checks the health can often not sign in. To answer it, return the zero Identity for the methods
-// of "/grpc.health.v1.Health/": it may use no queue and add no job.
+// It is asked about every call: those of the health service and of reflection too, and those of
+// methods that the server does not have. A load balancer that checks the health can often not
+// sign in. To answer it, return the zero Identity for the methods that start with
+// "/grpc.health.v1.Health/": it may use no queue and add no job.
+//
+// Many calls ask at the same time.
 //
 // No Authenticator in this package lets everyone in. A program that wants that has to write it
 // out.
