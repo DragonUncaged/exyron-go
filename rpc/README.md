@@ -59,7 +59,7 @@ Not every field of a stored job can be set when a job is added. Left out are the
 
 ## Running jobs from another language
 
-The same definition has a second service, `WorkerService`, for a program that runs jobs. It is served if the server has a `WorkerStore`.
+The same definition has a second service, `WorkerService`, for a program that runs jobs. It is served if the server has a `WorkerStore`. A worker signs in like every caller, so with `rpc.Tokens` its token goes in the metadata `authorization`. It needs `CanWork` and the queue, see [Sign-in](#sign-in).
 
 | Method | What it does |
 | --- | --- |
@@ -91,6 +91,7 @@ What a worker has to expect:
   - Of `RenewJobs`: call again. Renewing twice does no harm.
   - Of `FinishJob`: call again with the same claim. If the first call was stored, the second one answers `OUTCOME_STATE_CLAIM_LOST`, which then means that it worked. A worker that has to know reads the job with `GetJob`: after a success it is completed and has the result, and after a failure its `attempt` is higher or it is dead.
 - **`UNAVAILABLE` means try again**, after a pause, at another server if there is one. The store holds the claims and the server does not, so any server of the same store renews and finishes them.
+- **A handler should not call a job of the queue it works for** and wait for it, with `Call` or `AwaitJob`. It keeps its place among the jobs that the worker runs at once, and if all of them wait, nothing goes on. The server cannot refuse such a call, because it does not see whether its caller is a handler.
 
 ### What the server does for workers
 

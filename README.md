@@ -195,7 +195,7 @@ The tests of `redisstore` are skipped unless `EXYRON_REDIS_URL` names a Redis th
 EXYRON_REDIS_URL=redis://localhost:6390 go -C redisstore test -race ./...
 ```
 
-The tests of `rpc` need no database either. They run a server and its callers in one process: `go -C rpc test -race ./...`
+The tests of `rpc` need no database either. They run a server, its callers and its workers in one process: `go -C rpc test -race ./...`
 
 The test of Go and Node on one queue is in `internal/interop` and takes about two minutes, because a job of a killed program is free only after one, and another job has to run for longer than that. It needs `node`, and in `EXYRON_NODE_PROJECT` the absolute path of a checkout of the [Node project](https://github.com/DragonUncaged/exyron) in which the packages `core` and `backend-redis` are built. Without that variable it is skipped. The workflow has the commit that it runs with.
 
