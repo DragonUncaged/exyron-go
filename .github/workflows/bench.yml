@@ -57,18 +57,33 @@ jobs:
           corepack pnpm --filter @exyron/core run build
           corepack pnpm --filter @exyron/backend-redis run build
       - name: Share out the cores
-        # Redis runs its scripts on one core, and is slower when the cores beside it are busy. So it gets
-        # the last core for itself, and all that measures or is measured gets the others.
+        # Redis runs its scripts on one core, and is slower when the cores beside it are busy. Linux counts
+        # each thread of a core of the processor as a core, and two threads of one slow each other down
+        # most of all. So Redis gets the last core, the other threads of the same core of the processor
+        # stay idle, and all that measures or is measured gets the rest. Which threads belong together is
+        # read from Linux and not taken from their numbers.
         run: |
           cores=$(nproc)
-          if [ "$cores" -lt 4 ]; then
-            echo "::error::This machine has $cores cores, and the measurement needs 4: one for Redis and three for the workers."
+          lscpu --extended
+          redis=$((cores - 1))
+          # The threads of the core of Redis, itself among them, as Linux lists them: "2-3" or "1,3"
+          threads=$(cat "/sys/devices/system/cpu/cpu$redis/topology/thread_siblings_list")
+          same=" "
+          for part in ${threads//,/ }; do
+            same+="$(seq -s ' ' "${part%-*}" "${part#*-}") "
+          done
+          ours=()
+          for core in $(seq 0 $((cores - 1))); do
+            if [[ $same != *" $core "* ]]; then ours+=("$core"); fi
+          done
+          if [ "${#ours[@]}" -lt 2 ]; then
+            echo "::error::Of $cores cores, ${#ours[@]} are no thread of the core of Redis ($threads), and the workers need 2."
             exit 1
           fi
-          echo "REDIS_CORES=$((cores - 1))" >> "$GITHUB_ENV"
-          echo "OUR_CORES=0-$((cores - 2))" >> "$GITHUB_ENV"
-          # Which of them are two threads of one core
-          lscpu --extended
+          join() { local IFS=,; echo "$*"; }
+          echo "REDIS_CORES=$redis" >> "$GITHUB_ENV"
+          echo "OUR_CORES=$(join "${ours[@]}")" >> "$GITHUB_ENV"
+          echo "Redis gets the core $redis, whose threads are $threads. The workers and the measuring program get $(join "${ours[@]}")."
       - name: Start Redis
         # On the network of the machine, without a proxy in between, and without saving to disk
         run: |

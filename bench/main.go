@@ -25,7 +25,8 @@ const (
 func main() {
 	results := flag.String("results", "", "folder for table.md and results.json")
 	profiles := flag.String("profiles", "", "folder for profiles of the Go version, which are taken instead of measuring")
-	apart := flag.Bool("separate", false, "stop unless Redis has cores that this program and the workers may not use")
+	apart := flag.Bool("separate", false, "stop unless Redis has cores that this program and the workers may not use, "+
+		"and they may not use the other threads of those cores of the processor either")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	err := run(ctx, *results, *profiles, *apart)
@@ -50,8 +51,10 @@ func run(ctx context.Context, results, profiles string, apart bool) (err error) 
 	}
 	defer func() { err = errors.Join(err, b.close()) }()
 	fmt.Println(b.machine.cores())
-	if apart && !b.machine.apart() {
-		return errors.New("-separate asks for cores that Redis has for itself, and it has none")
+	if apart {
+		if err := b.machine.separate(); err != nil {
+			return err
+		}
 	}
 	if profiles != "" {
 		return b.profile(ctx, folder)

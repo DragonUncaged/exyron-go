@@ -197,10 +197,11 @@ func (r Results) table() (string, error) {
 	}
 
 	text.WriteString("\nWhat each job cost: microseconds of processor time of the worker and of Redis, how many of " +
-		"those of Redis passed inside the scripts, as Redis counts them, and calls of a script.\n\n" +
-		"| Measure | Version | Worker | Redis | Inside the scripts | Calls |\n|---|---|---|---|---|---|\n")
+		"those of Redis passed inside the scripts, as Redis counts them, calls of a script, and how many of those calls " +
+		"Redis found in one read from a connection.\n\n" +
+		"| Measure | Version | Worker | Redis | Inside the scripts | Calls | Calls in a read |\n|---|---|---|---|---|---|---|\n")
 	for _, m := range measures() {
-		if m.name != nothing1 && m.name != nothing10 && m.name != nothing100 && m.name != hash10 {
+		if !counted(m.name) {
 			continue
 		}
 		for _, v := range m.versions {
@@ -213,6 +214,7 @@ func (r Results) table() (string, error) {
 				{func(run Run) float64 { return run.RedisMicroseconds }, "%.1f"},
 				{func(run Run) float64 { return run.ScriptMicroseconds }, "%.1f"},
 				{func(run Run) float64 { return run.Scripts }, "%.2f"},
+				{func(run Run) float64 { return run.Together }, "%.2f"},
 			} {
 				values, err := r.values(m.name, v, cost.of)
 				if err != nil {
@@ -228,7 +230,7 @@ func (r Results) table() (string, error) {
 		"\"Go to Node\" is worked out for each round by itself.\n\n", len(r.Rounds))
 	m := r.Machine
 	fmt.Fprintf(&text, "- %s, %s, Linux %s\n", r.Began.Format("2 January 2006, 15:04 UTC"), m.Processor, m.Kernel)
-	fmt.Fprintf(&text, "- %s\n", m.cores())
+	fmt.Fprintf(&text, "- %s\n%s", m.cores(), r.beside())
 	fmt.Fprintf(&text, "- %s, Node %s, Redis %s\n", m.Go, strings.TrimPrefix(m.Node, "v"), m.Redis)
 	fmt.Fprintf(&text, "- exyron-go %s, Node version of Exyron %s\n", m.GoCommit, m.NodeCommit)
 	var loads []string
@@ -239,6 +241,39 @@ func (r Results) table() (string, error) {
 	}
 	fmt.Fprintf(&text, "- load before each round: %s\n- %.0f minutes in all\n", strings.Join(loads, ", "), r.Seconds/60)
 	return text.String(), nil
+}
+
+// counted reports whether a measurement counts jobs a second, and what each of them cost.
+func counted(measure string) bool {
+	return measure == nothing1 || measure == nothing10 || measure == nothing100 || measure == hash10
+}
+
+// beside returns a line that says how busy the threads beside Redis were while jobs were counted, or
+// nothing if Redis has none beside it. They slow Redis down with whatever runs on them, be it a worker
+// or another program of the machine.
+func (r Results) beside() string {
+	if r.Machine.BesideRedis == "" {
+		return ""
+	}
+	var shares []float64
+	highest, where := 0.0, ""
+	for i, round := range r.Rounds {
+		for _, run := range round.Runs {
+			if !counted(run.Measure) {
+				continue
+			}
+			shares = append(shares, run.BesideRedis)
+			if where == "" || run.BesideRedis > highest {
+				highest = run.BesideRedis
+				where = fmt.Sprintf("%s with %s in round %d", run.Measure, run.Version.title(), i+1)
+			}
+		}
+	}
+	if len(shares) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("- the threads beside Redis (%s) were busy for %.1f%% of the time in the median of the runs, "+
+		"and for %.1f%% at most, in %s\n", r.Machine.BesideRedis, 100*median(shares), 100*highest, where)
 }
 
 // title names a version in the table.

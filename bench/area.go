@@ -27,6 +27,9 @@ type area struct {
 	redis  rueidis.Client
 	prefix string
 	store  *redisstore.Store // through which jobs are added, for both versions
+	// asked counts the commands that ended and usage have sent. Redis reads each of them by itself, so
+	// they can be taken out of what it counts.
+	asked int64
 }
 
 func (b *bench) newArea(ctx context.Context) (*area, error) {
@@ -94,6 +97,7 @@ type sample struct {
 // stream, whichever version runs it, and Redis counts them. So looking costs the worker nothing.
 func (a *area) ended(ctx context.Context) (int64, error) {
 	stream := a.prefix + ":" + work.Name + ":events:stream"
+	a.asked++
 	info, err := a.redis.Do(ctx, a.redis.B().Arbitrary("XINFO", "STREAM").Keys(stream).Build()).AsMap()
 	if refusal, ok := rueidis.IsRedisErr(err); ok && strings.Contains(refusal.Error(), "no such key") {
 		return 0, nil
@@ -131,11 +135,15 @@ func (a *area) until(ctx context.Context, n int) (sample, error) {
 
 // usage is what was spent up to a moment.
 type usage struct {
+	at         time.Time
 	ended      int64
 	workers    time.Duration // processor time
 	redis      float64       // processor time in seconds
 	scripts    int64         // calls
 	scriptTime int64         // microseconds that Redis spent inside the scripts
+	reads      int64         // of Redis from a connection, each with all the commands that had come
+	asked      int64         // commands of this program, see area
+	busy       map[int]int64 // hundredths of a second for which each core of the machine was busy
 }
 
 func (a *area) usage(ctx context.Context, g *group) (u usage, err error) {
@@ -145,12 +153,31 @@ func (a *area) usage(ctx context.Context, g *group) (u usage, err error) {
 	if u.workers, err = g.processorTime(); err != nil {
 		return u, err
 	}
-	info, err := a.redis.Do(ctx, a.redis.B().Info().Section("cpu", "commandstats").Build()).ToString()
+	a.asked++
+	info, err := a.redis.Do(ctx, a.redis.B().Info().Section("cpu", "commandstats", "stats").Build()).ToString()
 	if err != nil {
 		return u, err
 	}
-	u.redis, u.scripts, u.scriptTime, err = parseUsage(info)
+	u.at, u.asked = time.Now(), a.asked
+	if u.busy, err = busyTime(); err != nil {
+		return u, err
+	}
+	if u.redis, u.scripts, u.scriptTime, err = parseUsage(info); err != nil {
+		return u, err
+	}
+	u.reads, err = parseReads(info)
 	return u, err
+}
+
+// parseReads reads how often Redis has read from a connection. It takes all the commands that have come
+// in one read, so calls that a worker sends together cost it less.
+func parseReads(info string) (int64, error) {
+	const name = "total_reads_processed"
+	reads, err := strconv.ParseInt(valueOf(info, name), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("the server does not tell its %s: %w", name, err)
+	}
+	return reads, nil
 }
 
 // parseUsage reads the processor time of Redis in seconds, how many scripts it has run, and for how
