@@ -544,13 +544,6 @@ func TestHealth(t *testing.T) {
 	if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_NOT_SERVING {
 		t.Errorf("the health of the service for workers at a server without a store for them is %v, %v", response, err)
 	}
-	t.Run("a server with a store for workers", func(t *testing.T) {
-		with := startWorkers(t, nil)
-		response, err := grpc_health_v1.NewHealthClient(with.conn).Check(as(within(t), "nobody"), request)
-		if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
-			t.Errorf("the health of the service for workers at a server with a store for them is %v, %v", response, err)
-		}
-	})
 	// The health service needs the sign-in like every call.
 	_, err = health.Check(within(t), &grpc_health_v1.HealthCheckRequest{})
 	wantStatus(t, err, codes.Unauthenticated, queuev1.ErrorReason_ERROR_REASON_NOT_SIGNED_IN)
@@ -559,6 +552,18 @@ func TestHealth(t *testing.T) {
 		_, err = watch.Recv()
 	}
 	wantStatus(t, err, codes.Unauthenticated, queuev1.ErrorReason_ERROR_REASON_NOT_SIGNED_IN)
+}
+
+// TestHealthWithWorkers checks that a server with a store for workers says that it serves them.
+func TestHealthWithWorkers(t *testing.T) {
+	b := startWorkers(t, nil)
+	health := grpc_health_v1.NewHealthClient(b.conn)
+	for _, name := range []string{"", "exyron.queue.v1.ClientService", "exyron.queue.v1.WorkerService"} {
+		response, err := health.Check(as(within(t), "nobody"), &grpc_health_v1.HealthCheckRequest{Service: name})
+		if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+			t.Errorf("the health of %q is %v, %v", name, response, err)
+		}
+	}
 }
 
 // TestHealthWithoutSignIn checks what the documentation tells a program to do that wants a load

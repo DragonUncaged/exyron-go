@@ -514,7 +514,7 @@ message AwaitJobResponse {
 // GetJobRequest is the request of GetJob.
 message GetJobRequest {
   // job_id is the id of the job to read.
-  string job_id = 2;
+  string job_id = 1;
 }
 
 // GetJobResponse is the response of GetJob.
