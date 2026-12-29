@@ -51,9 +51,10 @@
 // for jobs at the same time. Each has a default, and a call that passes one gets
 // RESOURCE_EXHAUSTED.
 //
-// A call that waits holds one goroutine of gRPC, its request, and a place in a map. With a store
-// that is an [exyron.JobWaiter], like both stores of this library, it costs the store nothing
-// while it waits. With any other store it reads its job once a second.
+// A call that waits holds one goroutine of gRPC, its request, and a place in a map, and all of
+// that is freed when its caller leaves. With a store that is an [exyron.JobWaiter], like both
+// stores of this library, a call asks the store nothing while it waits. With any other store it
+// reads its job once a second.
 //
 // # Statuses
 //

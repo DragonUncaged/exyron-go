@@ -93,7 +93,9 @@ Credentials that are passed in `Options` are not used: the server would not know
 | `MaxWaitingCalls` | 1000 | `RESOURCE_EXHAUSTED`, `ERROR_REASON_TOO_MANY_WAITING`; a `Call` adds nothing |
 | `StopTimeout` | 5 seconds | cut off when the server stops |
 
-A call that waits holds one goroutine of gRPC, its request, and a place in a map. When its caller leaves, all of that is freed. With a store that can wait for a job to end, as both stores of this library can, it costs the store nothing while it waits. With any other store it reads its job once a second.
+A call that waits holds one goroutine of gRPC, its request, and a place in a map. When its caller leaves, all of that is freed. In a test with 500 calls that wait for one job, each call took one goroutine at the server and one at the caller, and 7 to 8 kB of heap for both sides together, with the race detector on.
+
+With a store that can wait for a job to end, as both stores of this library can, a call asks the store nothing while it waits: the store in memory is told when a job ends, and the one for Redis asks for all jobs that are waited for in one go, once a second. With any other store each call reads its job once a second.
 
 Other settings of gRPC, like keepalive or a limit for the streams of one connection, go in `Options`.
 
