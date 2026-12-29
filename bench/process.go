@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -138,12 +139,15 @@ type Machine struct {
 	WorkerCores int    `json:"workerCores"`
 	// RedisCores lists those of Redis. It is empty if Redis is not a process of this machine.
 	RedisCores string `json:"redisCores,omitempty"`
-	Kernel     string `json:"kernel"`
-	Go         string `json:"go"`
-	Node       string `json:"node"`
-	Redis      string `json:"redis"`
-	GoCommit   string `json:"goCommit"`   // of this repository
-	NodeCommit string `json:"nodeCommit"` // of the Node project
+	// BesideRedis lists the cores that are other threads of the same cores of the processor as those of
+	// Redis. What runs on one of them slows Redis down, and is slowed down by it.
+	BesideRedis string `json:"besideRedis,omitempty"`
+	Kernel      string `json:"kernel"`
+	Go          string `json:"go"`
+	Node        string `json:"node"`
+	Redis       string `json:"redis"`
+	GoCommit    string `json:"goCommit"`   // of this repository
+	NodeCommit  string `json:"nodeCommit"` // of the Node project
 }
 
 func (b *bench) describe(ctx context.Context, project string) (Machine, error) {
@@ -162,6 +166,13 @@ func (b *bench) describe(ctx context.Context, project string) (Machine, error) {
 	m.OurCores = valueOf(string(status), coresAllowed)
 	if address, err := url.Parse(b.address); err == nil {
 		m.RedisCores = coresOfRedis(address.Port())
+	}
+	if theirs, err := coreList(m.RedisCores); err == nil {
+		beside, err := threadsBeside(theirs, threadsOf)
+		if err != nil {
+			return m, fmt.Errorf("find the threads of the cores of Redis: %w", err)
+		}
+		m.BesideRedis = listOf(beside)
 	}
 	kernel, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
@@ -239,6 +250,45 @@ func coreList(text string) (map[int]bool, error) {
 	return cores, nil
 }
 
+// threadsOf returns what Linux says about a core: the list of those that are threads of the same core
+// of the processor, with itself.
+func threadsOf(core int) (string, error) {
+	name := fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", core)
+	text, err := os.ReadFile(name) //nolint:gosec // a file that the kernel writes
+	return strings.TrimSpace(string(text)), err
+}
+
+// threadsBeside returns the cores that are threads of the same cores of the processor as these, without
+// these themselves.
+func threadsBeside(cores map[int]bool, read func(core int) (string, error)) ([]int, error) {
+	beside := map[int]bool{}
+	for core := range cores {
+		text, err := read(core)
+		if err != nil {
+			return nil, err
+		}
+		threads, err := coreList(text)
+		if err != nil {
+			return nil, err
+		}
+		for thread := range threads {
+			if !cores[thread] {
+				beside[thread] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(beside)), nil
+}
+
+// listOf writes cores as a list, for example "0,1,5".
+func listOf(cores []int) string {
+	texts := make([]string, len(cores))
+	for i, core := range cores {
+		texts[i] = strconv.Itoa(core)
+	}
+	return strings.Join(texts, ",")
+}
+
 // apart reports whether Redis has its cores for itself: none that this program or a worker may use.
 func (m Machine) apart() bool {
 	ours, err := coreList(m.OurCores)
@@ -257,16 +307,42 @@ func (m Machine) apart() bool {
 	return true
 }
 
+// alone reports whether Redis also has for itself every core of the processor that it runs on: this
+// program and the workers may use none of the threads beside it.
+func (m Machine) alone() bool {
+	ours, err := coreList(m.OurCores)
+	if err != nil || !m.apart() {
+		return false
+	}
+	if m.BesideRedis == "" {
+		return true
+	}
+	beside, err := coreList(m.BesideRedis)
+	if err != nil {
+		return false
+	}
+	for core := range beside {
+		if ours[core] {
+			return false
+		}
+	}
+	return true
+}
+
 // cores says who may use which cores, for the log and the table.
 func (m Machine) cores() string {
 	text := fmt.Sprintf("%d cores, of which the workers and this program may use %d (%s)", m.Cores, m.WorkerCores, m.OurCores)
 	switch {
 	case m.RedisCores == "":
 		return text + "; Redis is not a process of this machine"
-	case m.apart():
-		return text + ", and Redis has others for itself (" + m.RedisCores + ")"
-	default:
+	case !m.apart():
 		return text + ", which Redis shares with them (" + m.RedisCores + ")"
+	case m.BesideRedis == "":
+		return text + ", and Redis has others for itself (" + m.RedisCores + ")"
+	case m.alone():
+		return text + ", and Redis has others for itself (" + m.RedisCores + "), whose other threads nobody may use (" + m.BesideRedis + ")"
+	default:
+		return text + ", and Redis has others for itself (" + m.RedisCores + "), whose other threads they may use (" + m.BesideRedis + ")"
 	}
 }
 
@@ -470,6 +546,48 @@ func parseMemory(status, rollup string) (m Memory, err error) {
 		*field.to = n * 1024 // Linux writes kB and means KiB.
 	}
 	return m, nil
+}
+
+// busyTime returns for how many hundredths of a second each core of the machine has been busy so far,
+// with whatever ran on it.
+func busyTime() (map[int]int64, error) {
+	stat, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return nil, err
+	}
+	return parseBusyTime(string(stat))
+}
+
+// parseBusyTime reads the file /proc/stat, which has a line for each core: its name, and then the time
+// it spent for users, for users with low priority and for the system, without work, waiting for a disk,
+// and for interrupts of two kinds.
+func parseBusyTime(stat string) (map[int]int64, error) {
+	busy := map[int]int64{}
+	for line := range strings.Lines(stat) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		number, isCore := strings.CutPrefix(fields[0], "cpu")
+		if !isCore || number == "" {
+			continue // other numbers, or all cores together
+		}
+		core, err := strconv.Atoi(number)
+		if err != nil || len(fields) < 8 {
+			return nil, fmt.Errorf("the time of a core cannot be read: %q", line)
+		}
+		for _, i := range []int{1, 2, 3, 6, 7} {
+			part, err := strconv.ParseInt(fields[i], 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("the time of a core cannot be read: %q", line)
+			}
+			busy[core] += part
+		}
+	}
+	if len(busy) == 0 {
+		return nil, errors.New("/proc/stat names no core")
+	}
+	return busy, nil
 }
 
 // processorTime returns how long the processes have computed so far, on all cores together.

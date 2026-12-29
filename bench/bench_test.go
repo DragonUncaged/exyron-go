@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,18 @@ func TestReadProcess(t *testing.T) {
 		t.Errorf("the cores of this process are %v, with the error %v, and Go counts %d", cores, err, runtime.NumCPU())
 	}
 
+	busy, err := busyTime()
+	if err != nil || len(busy) < runtime.NumCPU() {
+		t.Errorf("busyTime returned %v and %v, with %d cores for this program", busy, err, runtime.NumCPU())
+	}
+	threads, err := threadsOf(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, err := coreList(threads); err != nil || !list[0] {
+		t.Errorf("the threads of the core 0 are %q, read as %v with the error %v", threads, list, err)
+	}
+
 	for end := time.Now().Add(10 * time.Second); ; {
 		spent, err := g.processorTime()
 		if err != nil {
@@ -208,6 +221,60 @@ func TestCores(t *testing.T) {
 		}
 	}
 
+	// Two cores of the processor with two threads each, numbered in both ways that occur.
+	inPairs := func(core int) (string, error) { return []string{"0-1", "0-1", "2-3", "2-3"}[core], nil }
+	crossed := func(core int) (string, error) { return []string{"0,2", "1,3", "0,2", "1,3"}[core], nil }
+	single := func(core int) (string, error) { return strconv.Itoa(core), nil }
+	for _, c := range []struct {
+		name         string
+		read         func(int) (string, error)
+		ours, theirs string
+		beside       string
+		alone        bool
+		want         string
+	}{
+		{"a thread beside is ours", inPairs, "0-2", "3", "2", false, "4 cores, of which the workers and this program may use 3 (0-2), " +
+			"and Redis has others for itself (3), whose other threads they may use (2)"},
+		{"a thread beside is idle", inPairs, "0-1", "3", "2", true, "4 cores, of which the workers and this program may use 2 (0-1), " +
+			"and Redis has others for itself (3), whose other threads nobody may use (2)"},
+		{"numbered across", crossed, "0,2", "3", "1", true, "4 cores, of which the workers and this program may use 2 (0,2), " +
+			"and Redis has others for itself (3), whose other threads nobody may use (1)"},
+		{"numbered across, and ours", crossed, "0-2", "3", "1", false, "4 cores, of which the workers and this program may use 3 (0-2), " +
+			"and Redis has others for itself (3), whose other threads they may use (1)"},
+		{"a whole core", inPairs, "0-1", "2-3", "", true, "4 cores, of which the workers and this program may use 2 (0-1), " +
+			"and Redis has others for itself (2-3)"},
+		{"no threads", single, "0-2", "3", "", true, "4 cores, of which the workers and this program may use 3 (0-2), " +
+			"and Redis has others for itself (3)"},
+		{"shared", inPairs, "0-3", "3", "2", false, "4 cores, of which the workers and this program may use 4 (0-3), " +
+			"which Redis shares with them (3)"},
+	} {
+		ours, err := coreList(c.ours)
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs, err := coreList(c.theirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beside, err := threadsBeside(theirs, c.read)
+		if got := listOf(beside); err != nil || got != c.beside {
+			t.Errorf("%s: the threads beside %q are %q, with the error %v, want %q", c.name, c.theirs, got, err, c.beside)
+		}
+		m := Machine{Cores: 4, OurCores: c.ours, WorkerCores: len(ours), RedisCores: c.theirs, BesideRedis: listOf(beside)}
+		if got := m.alone(); got != c.alone {
+			t.Errorf("%s: alone is %v", c.name, got)
+		}
+		if got := m.cores(); got != c.want {
+			t.Errorf("%s: described as %q, want %q", c.name, got, c.want)
+		}
+	}
+	if _, err := threadsBeside(map[int]bool{1: true}, func(int) (string, error) { return "", os.ErrNotExist }); err == nil {
+		t.Error("a core without a file is no error")
+	}
+	if _, err := threadsBeside(map[int]bool{1: true}, func(int) (string, error) { return "some", nil }); err == nil {
+		t.Error("a file that is no list is no error")
+	}
+
 	const processors = "processor\t: 0\nmodel name\t: Some Processor\n\nprocessor\t: 1\nmodel name\t: Some Processor\n"
 	if got := countOf(processors, "processor"); got != 2 {
 		t.Errorf("countOf found %d processors, want 2", got)
@@ -231,6 +298,71 @@ func TestParseUsage(t *testing.T) {
 		if _, _, _, err := parseUsage(spoiled); err == nil {
 			t.Errorf("%s: there is no error", name)
 		}
+	}
+}
+
+func TestParseLoop(t *testing.T) {
+	const info = "# Stats\r\ntotal_connections_received:7\r\ntotal_net_input_bytes:5000\r\ntotal_net_output_bytes:9000\r\n" +
+		"total_reads_processed:300\r\ntotal_writes_processed:280\r\neventloop_cycles:250\r\neventloop_duration_sum:4000\r\n" +
+		"eventloop_duration_cmd_sum:3000\r\n"
+	got, err := parseLoop(info)
+	if want := (loop{cycles: 250, awake: 4000, reads: 300, writes: 280, in: 5000, out: 9000}); err != nil || got != want {
+		t.Errorf("parseLoop returned %+v and %v, want %+v", got, err, want)
+	}
+	for _, name := range []string{
+		"eventloop_cycles", "eventloop_duration_sum", "total_reads_processed", "total_writes_processed",
+		"total_net_input_bytes", "total_net_output_bytes",
+	} {
+		if _, err := parseLoop(strings.Replace(info, name+":", name+"_other:", 1)); err == nil {
+			t.Errorf("without %s there is no error", name)
+		}
+	}
+}
+
+func TestLoopForEachJob(t *testing.T) {
+	// 1,000 jobs, and 10 commands of this program. Redis found 4 scripts in each read of the workers.
+	before := usage{asked: 5, scripts: 100, loop: loop{cycles: 50, awake: 1000, reads: 60, writes: 70, in: 2000, out: 3000}}
+	after := usage{asked: 15, scripts: 1100, loop: loop{cycles: 310, awake: 21000, reads: 320, writes: 580, in: 302000, out: 503000}}
+	var run Run
+	run.loop(before, after, 1000)
+	want := Run{Cycles: 0.25, AwakeMicroseconds: 20, Reads: 0.25, Writes: 0.5, BytesIn: 300, BytesOut: 500, Together: 4}
+	if run.Cycles != want.Cycles || run.AwakeMicroseconds != want.AwakeMicroseconds || run.Reads != want.Reads ||
+		run.Writes != want.Writes || run.BytesIn != want.BytesIn || run.BytesOut != want.BytesOut || run.Together != want.Together {
+		t.Errorf("the loop for each job is %+v, want %+v", run, want)
+	}
+}
+
+func TestBusyTime(t *testing.T) {
+	const stat = "cpu  900 0 300 5000 20 0 12 0 0 0\ncpu0 500 10 200 2000 20 5 7 9 0 0\ncpu1 400 0 100 3000 0 0 0 0 0 0\n" +
+		"intr 12345 0 0\nctxt 999\nbtime 1700000000\n"
+	got, err := parseBusyTime(stat)
+	if want := map[int]int64{0: 722, 1: 500}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("parseBusyTime returned %v and %v, want %v", got, err, want)
+	}
+	for name, spoiled := range map[string]string{
+		"no cores":      "cpu  900 0 300 5000 20 0 12 0 0 0\nintr 1\n",
+		"too few times": "cpu0 500 10 200 2000\n",
+		"a word":        strings.Replace(stat, "cpu1 400", "cpu1 many", 1),
+		"another name":  strings.Replace(stat, "cpu1 ", "cpux ", 1),
+	} {
+		if got, err := parseBusyTime(spoiled); err == nil {
+			t.Errorf("%s: parseBusyTime returned %v and no error", name, got)
+		}
+	}
+
+	// Two seconds, in which the core 2 was busy for one and the core 3 all the time.
+	start := time.Unix(1_700_000_000, 0)
+	before := usage{at: start, busy: map[int]int64{0: 10, 1: 10, 2: 10, 3: 10}}
+	after := usage{at: start.Add(2 * time.Second), busy: map[int]int64{0: 10, 1: 60, 2: 110, 3: 210}}
+	shares, beside := busyShares(before, after, "2")
+	if want := map[int]float64{0: 0, 1: 0.25, 2: 0.5, 3: 1}; !maps.Equal(shares, want) || beside != 0.5 {
+		t.Errorf("busyShares returned %v and %v, want %v and 0.5", shares, beside, want)
+	}
+	if _, beside := busyShares(before, after, "1-2"); beside != 0.375 {
+		t.Errorf("the mean of the cores 1 and 2 is %v, want 0.375", beside)
+	}
+	if _, beside := busyShares(before, after, ""); beside != 0 {
+		t.Errorf("the mean of no cores is %v, want 0", beside)
 	}
 }
 

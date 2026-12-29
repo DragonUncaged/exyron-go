@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,6 +75,21 @@ type Run struct {
 	ScriptMicroseconds float64 `json:"scriptMicroseconds,omitempty"` // the time of Redis inside the scripts
 	Scripts            float64 `json:"scripts,omitempty"`            // calls of a script
 
+	// What Redis counts about its loop for each job, without the commands of this program.
+	Cycles            float64 `json:"cycles,omitempty"`
+	AwakeMicroseconds float64 `json:"awakeMicroseconds,omitempty"` // the time of Redis between two waits
+	Reads             float64 `json:"reads,omitempty"`             // from a connection
+	Writes            float64 `json:"writes,omitempty"`            // to a connection
+	BytesIn           float64 `json:"bytesIn,omitempty"`
+	BytesOut          float64 `json:"bytesOut,omitempty"`
+	// Together is how many scripts Redis found in one read.
+	Together float64 `json:"together,omitempty"`
+	// Busy is the part of the time for which each core of the machine was busy, with whatever ran on
+	// it, and BesideRedis is the mean of those that are threads beside Redis.
+	Busy        map[int]float64 `json:"busy,omitempty"`
+	BesideRedis float64         `json:"besideRedis,omitempty"`
+	Stored      *Stored         `json:"stored,omitempty"`
+
 	Memory []Memory `json:"memory,omitempty"` // of each process, at the end of the run
 
 	AddedPerSecond float64 `json:"addedPerSecond,omitempty"`
@@ -109,6 +125,20 @@ func (r Run) String() string {
 	if len(r.Memory) > 0 {
 		fmt.Fprintf(&text, "  memory %.1f MB, highest %.1f MB, with shared parts divided %.1f MB",
 			sum(r.Memory, Memory.now), sum(r.Memory, Memory.highest), sum(r.Memory, Memory.proportional))
+	}
+	if r.Reads > 0 {
+		fmt.Fprintf(&text, "\n      Redis for each job: %.2f cycles of its loop, %.1f µs between two waits, %.2f reads with %.2f scripts in each, "+
+			"%.2f writes, %.0f bytes in and %.0f out", r.Cycles, r.AwakeMicroseconds, r.Reads, r.Together, r.Writes, r.BytesIn, r.BytesOut)
+	}
+	if len(r.Busy) > 0 {
+		text.WriteString("\n      busy:")
+		for _, core := range slices.Sorted(maps.Keys(r.Busy)) {
+			fmt.Fprintf(&text, " core %d for %.0f%%,", core, 100*r.Busy[core])
+		}
+		fmt.Fprintf(&text, " the threads beside Redis for %.0f%%", 100*r.BesideRedis)
+	}
+	if r.Stored != nil {
+		fmt.Fprintf(&text, "\n      in Redis: %s", *r.Stored)
 	}
 	if len(r.Waits) > 0 {
 		fmt.Fprintf(&text, "  median %.3f ms, 99th %.3f ms, %.0f added/s", r.Median, r.P99, r.AddedPerSecond)
@@ -159,6 +189,9 @@ func (b *bench) timed(ctx context.Context, m measure, v version, variables ...st
 	if err != nil {
 		return run, err
 	}
+	if run.Stored, err = a.look(ctx); err != nil {
+		return run, err
+	}
 	before, err := a.usage(ctx, g)
 	if err != nil {
 		return run, err
@@ -178,6 +211,8 @@ func (b *bench) timed(ctx context.Context, m measure, v version, variables ...st
 	run.RedisMicroseconds = (after.redis - before.redis) * 1e6 / jobs
 	run.ScriptMicroseconds = float64(after.scriptTime-before.scriptTime) / jobs
 	run.Scripts = float64(after.scripts-before.scripts) / jobs
+	run.loop(before, after, jobs)
+	run.Busy, run.BesideRedis = busyShares(before, after, b.machine.BesideRedis)
 
 	if run.Memory, err = g.memory(); err != nil {
 		return run, err
@@ -191,6 +226,41 @@ func (b *bench) timed(ctx context.Context, m measure, v version, variables ...st
 		result = `"` + work.HashOf(work.Block()) + `"`
 	}
 	return run, a.check(ctx, ids, result, report.Ran)
+}
+
+// loop notes what Redis counted about its loop between two moments, for each of so many jobs. This
+// program sent commands of its own meanwhile. Each of them was one read, one write and at most one cycle
+// for Redis, so that many are taken out.
+func (r *Run) loop(before, after usage, jobs float64) {
+	ours := after.asked - before.asked
+	reads := after.loop.reads - before.loop.reads - ours
+	r.Cycles = float64(after.loop.cycles-before.loop.cycles-ours) / jobs
+	r.AwakeMicroseconds = float64(after.loop.awake-before.loop.awake) / jobs
+	r.Reads = float64(reads) / jobs
+	r.Writes = float64(after.loop.writes-before.loop.writes-ours) / jobs
+	r.BytesIn = float64(after.loop.in-before.loop.in) / jobs
+	r.BytesOut = float64(after.loop.out-before.loop.out) / jobs
+	if reads > 0 {
+		r.Together = float64(after.scripts-before.scripts) / float64(reads)
+	}
+}
+
+// busyShares returns the part of the time between two moments for which each core was busy, and the
+// mean of those in a list as Linux writes it, which is 0 for an empty list.
+func busyShares(before, after usage, beside string) (shares map[int]float64, mean float64) {
+	ticks := after.at.Sub(before.at).Seconds() * 100 // /proc/stat counts in hundredths of a second.
+	shares = map[int]float64{}
+	for core, busy := range after.busy {
+		shares[core] = float64(busy-before.busy[core]) / ticks
+	}
+	listed, err := coreList(beside)
+	if err != nil {
+		return shares, 0
+	}
+	for core := range listed {
+		mean += shares[core] / float64(len(listed))
+	}
+	return shares, mean
 }
 
 // waiting reads the memory of a worker that has had no job yet.
