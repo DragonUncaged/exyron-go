@@ -1,0 +1,11 @@
+# How queuev1/ is made from the definition in proto/. Run "buf generate" in this folder with the
+# versions of buf and of the two plugins that .github/workflows/ci.yml names. CI fails if the
+# files in queuev1/ are not what this makes.
+version: v2
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt: module=github.com/DragonUncaged/exyron-go/rpc
+  - local: protoc-gen-go-grpc
+    out: .
+    opt: module=github.com/DragonUncaged/exyron-go/rpc

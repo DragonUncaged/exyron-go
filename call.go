@@ -101,13 +101,13 @@ func (t Task[In, Out]) Call(ctx context.Context, client *Client, in In, options 
 //
 // The job must be one of this task. What [Task.Call] says about ctx, the result and a job that ended
 // without success holds here too. If the store has no such job, or no longer has it, the error
-// matches [ErrJobNotFound].
+// matches [ErrJobNotFound]. [Client.Await] waits for a job of any task and returns the job itself.
 func (t Task[In, Out]) Await(ctx context.Context, client *Client, id string) (Out, error) {
 	var none Out
 	if err := t.settings.refused(t.name); err != nil {
 		return none, err
 	}
-	job, err := client.await(ctx, id)
+	job, err := client.Await(ctx, id)
 	if err != nil {
 		return none, fmt.Errorf("wait for job %q: %w", id, err)
 	}
@@ -143,8 +143,19 @@ func (t Task[In, Out]) result(job *Job) (Out, error) {
 	return out, nil
 }
 
-// await returns a job once it has ended.
-func (c *Client) await(ctx context.Context, id string) (*Job, error) {
+// Await waits until the job with this ID has ended, and returns the job: completed, dead or failed,
+// see [Status.Ended]. If the job has ended already, it returns at once. Use it for a job whose task is
+// not known here, or to see more than the result. [Task.Await] gives the result with the type of a
+// task.
+//
+// It does not judge the outcome. A job that ended without success comes without an error, with its
+// Status and its Error.
+//
+// ctx limits the wait and not the job. While the store cannot be reached, Await goes on trying, so give
+// it a ctx that ends. If the store has no such job, or no longer has it, the error matches
+// [ErrJobNotFound]. Any number of calls can wait for one job. With a store that is no [JobWaiter], each
+// of them reads the job once a second.
+func (c *Client) Await(ctx context.Context, id string) (*Job, error) {
 	if waiter, ok := c.store.(JobWaiter); ok {
 		return waiter.JobWait(ctx, id)
 	}

@@ -1,0 +1,11 @@
+# How the definition in proto/ is checked. The CI job "Definition and generated code" runs both.
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD # names and layout
+    - COMMENTS # every service, method, message, field and enum value says what it is
+breaking:
+  use:
+    - FILE # nothing that generated code of any language relies on may change

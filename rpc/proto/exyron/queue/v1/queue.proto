@@ -1,0 +1,443 @@
+// The gRPC service of Exyron for programs that add jobs and wait for their results.
+//
+// The server of the Go library serves everything in this file. The side for programs that run
+// jobs is not in it yet.
+syntax = "proto3";
+
+package exyron.queue.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/DragonUncaged/exyron-go/rpc/queuev1;queuev1";
+
+// ClientService is for programs that add jobs, wait for their results and read them.
+//
+// Every method needs a caller that the server knows, and the queue of the job has to be one that
+// this caller may use. A status that the service returns itself has one ErrorDetail in its
+// details, which says what happened without the text of the status.
+service ClientService {
+  // Enqueue adds one job and returns its id. It does not wait for the job to run.
+  //
+  // UNAVAILABLE, DEADLINE_EXCEEDED and CANCELLED leave open whether the job was added. Send the
+  // same request again with the same id: ALREADY_EXISTS then means that the first try worked. The
+  // id is the one of the request, or else the one in the ErrorDetail. A request without an id
+  // makes another job each time, and then both can run.
+  rpc Enqueue(EnqueueRequest) returns (EnqueueResponse);
+
+  // EnqueueBatch adds several jobs, which may be for different queues. All of them are checked
+  // before the first one is stored, and if one is refused, none is added. Without jobs it does
+  // nothing.
+  //
+  // With ALREADY_EXISTS the job that has the id is left as it was. Of the other jobs of the
+  // request, some stores have added those that are new, and some have added none. UNAVAILABLE,
+  // DEADLINE_EXCEEDED and CANCELLED leave open which jobs were added. To make sure that all are
+  // added and none twice, send each job again in an Enqueue of its own, with its id.
+  rpc EnqueueBatch(EnqueueBatchRequest) returns (EnqueueBatchResponse);
+
+  // Call adds one job, waits until it has ended, and returns its result. A worker has to run the
+  // job. The job runs like any other: it is run again after an error, as its options say, and
+  // the call waits until it is completed or given up for good.
+  //
+  // The deadline of the call limits the wait and not the job. When it ends, the job stays in its
+  // queue or goes on running, and AwaitJob waits for it again. For that the server sends the id
+  // of the job in the response header "exyron-job-id-bin" as soon as the job is stored, before it
+  // waits. A call that ends without this header may have added the job or not: see Enqueue.
+  //
+  // A job that ended without success is the status FAILED_PRECONDITION, whose ErrorDetail has the
+  // error that is stored with the job. Calling again makes another job.
+  //
+  // The server cannot see whether the caller is a handler that runs a job of the same queue. If
+  // every slot of a queue waits for a job of that queue, nothing goes on.
+  rpc Call(CallRequest) returns (CallResponse);
+
+  // AwaitJob waits until a job that exists has ended, and returns its result. It returns at once
+  // if the job has ended already. Any number of calls can wait for one job. The deadline of the
+  // call limits the wait and not the job. A job that ended without success is the status
+  // FAILED_PRECONDITION, as with Call.
+  rpc AwaitJob(AwaitJobRequest) returns (AwaitJobResponse);
+
+  // GetJob returns a job as it is now, whatever its status.
+  rpc GetJob(GetJobRequest) returns (GetJobResponse);
+}
+
+// NewJob is a job to add.
+message NewJob {
+  // name says which handler runs the job. It cannot be empty.
+  string name = 1;
+
+  // payload_json is the input of the handler, as JSON in UTF-8. It is stored as it is. Empty
+  // means null.
+  bytes payload_json = 2;
+
+  // id is the id of the job, which has to be new in the store. Empty lets the server make one.
+  // An id is taken for good, whatever became of its job.
+  //
+  // Give an id to be able to send a request again without adding a second job.
+  string id = 3;
+
+  // options are what the job has besides. Unset means the default of each.
+  EnqueueOptions options = 4;
+}
+
+// EnqueueOptions are the settings of a job that is added. A value that cannot be used is refused
+// with INVALID_ARGUMENT, and nothing is rounded to the nearest allowed value, except that
+// durations and the time of the first run are stored in whole milliseconds, rounded up.
+message EnqueueOptions {
+  // queue is the queue in which the job waits. Empty means the queue that has the name of the
+  // job. It cannot be "job" or "lock". Only a worker that works for this queue runs the job.
+  string queue = 1;
+
+  // priority decides who goes first among the jobs that wait in a queue: the highest does. It
+  // may be negative. The default is 0.
+  int32 priority = 2;
+
+  // max_attempts is how many runs the job may have in all, the first included. Unset means 3.
+  // Zero allows one run, like 1. A negative number is refused.
+  optional int32 max_attempts = 3;
+
+  // start says when the first run is due. Unset means as soon as a worker has room for the job.
+  oneof start {
+    // delay lets the job wait for this long, counted by the clock of the server from when it
+    // makes the job. A negative delay is refused.
+    google.protobuf.Duration delay = 4;
+
+    // run_at lets the job wait until this time. If it has passed, also if it is before 1970, the
+    // job starts as soon as a worker has room for it.
+    google.protobuf.Timestamp run_at = 5;
+  }
+
+  // timeout is how long one run may take. Unset means 30 seconds, and zero means no limit. A
+  // negative one is refused, and so is one of more than about 292 years.
+  google.protobuf.Duration timeout = 6;
+
+  // backoff says how long the job waits before another run. Unset means the default of each of
+  // its parts.
+  Backoff backoff = 7;
+
+  // deadline is stored with the job, to the millisecond, and given back by GetJob. Nothing acts
+  // on it: a job is not given up when it has passed.
+  google.protobuf.Timestamp deadline = 8;
+
+  // meta_json is a JSON object with notes about the job, in UTF-8. Empty means {}. Anything
+  // that is not an object is refused.
+  bytes meta_json = 9;
+
+  // tenant_id is stored with the job and given back by GetJob. The Go library does not act on
+  // it: it keeps no tenant from the jobs of another.
+  optional string tenant_id = 10;
+
+  // idempotency_key is stored with the job and given back by GetJob. The Go library does not act
+  // on it: a second job with the same key is added like any other. To keep a job from being added
+  // twice, give it an id.
+  optional string idempotency_key = 11;
+}
+
+// Backoff says how the delay before another run of a job is worked out.
+message Backoff {
+  // kind is how the delay grows from one run to the next. In a job that is added, unspecified
+  // means exponential. In a job that is read it is always set.
+  BackoffKind kind = 1;
+
+  // base is the delay that the backoff starts from. Unset means 1 second. With zero, a job that
+  // failed runs again at once. A negative one is refused.
+  google.protobuf.Duration base = 2;
+
+  // cap is the longest delay between two runs, before jitter. Unset means 5 minutes. A negative
+  // one is refused.
+  google.protobuf.Duration cap = 3;
+
+  // jitter says whether each delay is moved by up to 25% either way, at random. Unset means true.
+  optional bool jitter = 4;
+}
+
+// BackoffKind is how the delay before another run grows.
+enum BackoffKind {
+  // BACKOFF_KIND_UNSPECIFIED is the default, which is exponential.
+  BACKOFF_KIND_UNSPECIFIED = 0;
+
+  // BACKOFF_KIND_FIXED waits for the base each time.
+  BACKOFF_KIND_FIXED = 1;
+
+  // BACKOFF_KIND_LINEAR waits for the base times the number of the run that failed.
+  BACKOFF_KIND_LINEAR = 2;
+
+  // BACKOFF_KIND_EXPONENTIAL waits for the base, and twice as long after each run. A job of the
+  // Node version with a backoff function of its own is read as this kind too, since that is how
+  // the Go library runs it.
+  BACKOFF_KIND_EXPONENTIAL = 3;
+}
+
+// Job is a job as the store has it.
+message Job {
+  // id is unique in the store. It is any text that is not empty.
+  string id = 1;
+
+  // queue is the queue in which the job waits.
+  string queue = 2;
+
+  // name says which handler runs the job.
+  string name = 3;
+
+  // payload_json is the input of the handler, as JSON.
+  bytes payload_json = 4;
+
+  // status says where the job is in its life.
+  JobStatus status = 5;
+
+  // priority decides who goes first among the jobs that wait in a queue. It is a whole number
+  // that fits in 32 bits, except in a job that an early version of the Node package stored.
+  double priority = 6;
+
+  // attempt is the number of the run this is, or will be. The first is 1.
+  int64 attempt = 7;
+
+  // max_attempts is how many runs are allowed in all, the first included. Zero allows one.
+  int64 max_attempts = 8;
+
+  // backoff says how long the job waits before another run. Its base, cap and jitter are unset
+  // if the job was added without them, and the defaults hold then.
+  Backoff backoff = 9;
+
+  // timeout is how long one run may take. Zero means no limit.
+  google.protobuf.Duration timeout = 10;
+
+  // run_at is when the job, or its next run, is due. Unset if none is stored.
+  google.protobuf.Timestamp run_at = 11;
+
+  // deadline is the deadline that the job was added with. Nothing acts on it.
+  google.protobuf.Timestamp deadline = 12;
+
+  // result_json is what the handler returned, as JSON. Unset if there is none. JSON null is a
+  // result.
+  optional bytes result_json = 13;
+
+  // error is why a run failed. Unset if none is stored.
+  JobError error = 14;
+
+  // meta_json is a JSON object with notes about the job.
+  bytes meta_json = 15;
+
+  // tenant_id is as the job was added with it. The Go library does not act on it.
+  optional string tenant_id = 16;
+
+  // idempotency_key is as the job was added with it. The Go library does not act on it.
+  optional string idempotency_key = 17;
+
+  // created_at is when the job was made.
+  google.protobuf.Timestamp created_at = 18;
+
+  // started_at is when the job was last handed to a worker. It stays while another run waits.
+  // Unset if none is stored.
+  google.protobuf.Timestamp started_at = 19;
+
+  // completed_at is when the job was last completed. Unset if none is stored.
+  google.protobuf.Timestamp completed_at = 20;
+
+  // cron is the cron expression of a repeated job of the Node version. The Go library does not
+  // repeat jobs.
+  optional string cron = 21;
+
+  // schema_version is the version of the payload, for the Node version. The Go library does not
+  // act on it.
+  optional double schema_version = 22;
+
+  // workflow_id is set by the workflows of the Node version. The Go library does not act on it.
+  optional string workflow_id = 23;
+
+  // step_id is set by the workflows of the Node version. The Go library does not act on it.
+  optional string step_id = 24;
+
+  // parent_job_id is set by the workflows of the Node version. The Go library does not act on it.
+  optional string parent_job_id = 25;
+
+  // trace_id is set by the tracing of the Node version. The Go library does not act on it.
+  optional string trace_id = 26;
+
+  // span_id is set by the tracing of the Node version. The Go library does not act on it.
+  optional string span_id = 27;
+}
+
+// JobStatus says where a job is in its life.
+enum JobStatus {
+  // JOB_STATUS_UNSPECIFIED is a status that this version of the service does not know.
+  JOB_STATUS_UNSPECIFIED = 0;
+
+  // JOB_STATUS_PENDING is a job that waits to be run, for the first time or again.
+  JOB_STATUS_PENDING = 1;
+
+  // JOB_STATUS_SCHEDULED is a job that waits for the time in run_at.
+  JOB_STATUS_SCHEDULED = 2;
+
+  // JOB_STATUS_ACTIVE is a job that a worker holds.
+  JOB_STATUS_ACTIVE = 3;
+
+  // JOB_STATUS_COMPLETED is a job whose handler succeeded.
+  JOB_STATUS_COMPLETED = 4;
+
+  // JOB_STATUS_FAILED is a job that was given up without going to the dead letters.
+  JOB_STATUS_FAILED = 5;
+
+  // JOB_STATUS_DEAD is a job in the dead letters: it failed and will not run again by itself.
+  JOB_STATUS_DEAD = 6;
+}
+
+// JobError is what the store keeps about a run that failed.
+message JobError {
+  // message is the text of the error.
+  string message = 1;
+
+  // code is set only by programs that store an error of their own. A run that failed in a
+  // worker of the Go library sets none.
+  optional string code = 2;
+
+  // category is set only by programs that store an error of their own.
+  optional string category = 3;
+
+  // retryable is true if the job went back to its queue after this error.
+  bool retryable = 4;
+}
+
+// ErrorDetail says why a call failed, in a form that needs no reading of the text. It is the only
+// detail of every status that the service returns itself. A status that gRPC makes has none: for
+// a message that is too large, for a deadline that ends at the client, for a lost connection.
+message ErrorDetail {
+  // reason says what happened.
+  ErrorReason reason = 1;
+
+  // job_ids are the ids of the jobs that the store was asked about: one for Enqueue, Call,
+  // AwaitJob and GetJob, and for EnqueueBatch one for each job of the request, in its order. So
+  // they are there when it is open whether the jobs were added. They are missing if the call
+  // failed before it went to the store.
+  repeated string job_ids = 2;
+
+  // field names the field of the request that was refused, such as "job.options.timeout" or
+  // "jobs[2].name". It is set with ERROR_REASON_INVALID_JOB if one field is at fault.
+  string field = 3;
+
+  // job_status is the status with which the job ended, with ERROR_REASON_JOB_FAILED: dead or
+  // failed.
+  JobStatus job_status = 4;
+
+  // job_error is the error that is stored with the job, with ERROR_REASON_JOB_FAILED. Unset if
+  // none is stored.
+  JobError job_error = 5;
+}
+
+// ErrorReason says why a call failed. Each reason comes with one status code.
+enum ErrorReason {
+  // ERROR_REASON_UNSPECIFIED is a reason that this version of the service does not know.
+  ERROR_REASON_UNSPECIFIED = 0;
+
+  // ERROR_REASON_INVALID_JOB comes with INVALID_ARGUMENT: a job of the request cannot be added
+  // as it is. Nothing was added.
+  ERROR_REASON_INVALID_JOB = 1;
+
+  // ERROR_REASON_JOB_EXISTS comes with ALREADY_EXISTS: the store has a job with the id of a job
+  // of the request, and left it as it was.
+  ERROR_REASON_JOB_EXISTS = 2;
+
+  // ERROR_REASON_JOB_NOT_FOUND comes with NOT_FOUND: the store has no job with this id, or no
+  // longer has it, or the job is in a queue that the caller may not use. The caller cannot tell
+  // these apart.
+  ERROR_REASON_JOB_NOT_FOUND = 3;
+
+  // ERROR_REASON_JOB_FAILED comes with FAILED_PRECONDITION: the job ended without success and
+  // will not run again by itself.
+  ERROR_REASON_JOB_FAILED = 4;
+
+  // ERROR_REASON_WAIT_ENDED comes with DEADLINE_EXCEEDED or CANCELLED: the caller stopped
+  // waiting. A caller seldom sees it, because its own library answers first, without a detail.
+  ERROR_REASON_WAIT_ENDED = 5;
+
+  // ERROR_REASON_STORE_UNAVAILABLE comes with UNAVAILABLE: the store did not do what was asked,
+  // because it cannot be reached or for a reason that the caller is not told. If the call adds
+  // jobs, it is open whether they were added.
+  ERROR_REASON_STORE_UNAVAILABLE = 6;
+
+  // ERROR_REASON_FORMAT_MISMATCH comes with FAILED_PRECONDITION: the store holds another version
+  // of the storage format than this server works with.
+  ERROR_REASON_FORMAT_MISMATCH = 7;
+
+  // ERROR_REASON_NOT_SIGNED_IN comes with UNAUTHENTICATED: the server does not know the caller.
+  ERROR_REASON_NOT_SIGNED_IN = 8;
+
+  // ERROR_REASON_NOT_ALLOWED comes with PERMISSION_DENIED: the caller may not add jobs, or may
+  // not use the queue of a job of the request. Nothing was added.
+  ERROR_REASON_NOT_ALLOWED = 9;
+
+  // ERROR_REASON_BATCH_TOO_LARGE comes with RESOURCE_EXHAUSTED: the request has more jobs than
+  // the server takes in one call. Nothing was added.
+  ERROR_REASON_BATCH_TOO_LARGE = 10;
+
+  // ERROR_REASON_TOO_MANY_WAITING comes with RESOURCE_EXHAUSTED: as many calls wait for jobs as
+  // the server allows. Nothing was added. Ask again later.
+  ERROR_REASON_TOO_MANY_WAITING = 11;
+
+  // ERROR_REASON_SERVER_STOPPING comes with UNAVAILABLE: the server stops. The job is as it
+  // was. Ask again, at another server of the same store.
+  ERROR_REASON_SERVER_STOPPING = 12;
+}
+
+// EnqueueRequest is the request of Enqueue.
+message EnqueueRequest {
+  // job is the job to add.
+  NewJob job = 1;
+}
+
+// EnqueueResponse is the response of Enqueue.
+message EnqueueResponse {
+  // job_id is the id of the job that was added.
+  string job_id = 1;
+}
+
+// EnqueueBatchRequest is the request of EnqueueBatch.
+message EnqueueBatchRequest {
+  // jobs are the jobs to add. The server limits how many there may be.
+  repeated NewJob jobs = 1;
+}
+
+// EnqueueBatchResponse is the response of EnqueueBatch.
+message EnqueueBatchResponse {
+  // job_ids are the ids of the jobs that were added, in the order of the request.
+  repeated string job_ids = 1;
+}
+
+// CallRequest is the request of Call.
+message CallRequest {
+  // job is the job to add and to wait for.
+  NewJob job = 1;
+}
+
+// CallResponse is the response of Call for a job that was completed.
+message CallResponse {
+  // job_id is the id of the job.
+  string job_id = 1;
+
+  // result_json is what the handler returned, as JSON. Unset if it returned nothing.
+  optional bytes result_json = 2;
+}
+
+// AwaitJobRequest is the request of AwaitJob.
+message AwaitJobRequest {
+  // job_id is the id of the job to wait for.
+  string job_id = 1;
+}
+
+// AwaitJobResponse is the response of AwaitJob for a job that was completed.
+message AwaitJobResponse {
+  // result_json is what the handler returned, as JSON. Unset if it returned nothing.
+  optional bytes result_json = 1;
+}
+
+// GetJobRequest is the request of GetJob.
+message GetJobRequest {
+  // job_id is the id of the job to read.
+  string job_id = 1;
+}
+
+// GetJobResponse is the response of GetJob.
+message GetJobResponse {
+  // job is the job as it is now.
+  Job job = 1;
+}
