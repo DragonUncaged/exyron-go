@@ -222,6 +222,27 @@ func TestRunOnce(t *testing.T) {
 	}
 }
 
+// broken is a listener that takes no connection.
+type broken struct{ net.Listener }
+
+func (broken) Accept() (net.Conn, error) { return nil, errors.New("the network is gone") }
+
+func TestRunWithAListenerThatFails(t *testing.T) {
+	leaks(t)
+	server, err := NewServer(newClient(t), Config{Authenticate: Tokens(callers()), InsecureAllowRemote: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := bufconn.Listen(1024)
+	if err := server.Run(t.Context(), broken{memory}); err == nil || !strings.Contains(err.Error(), "the network is gone") {
+		t.Errorf("Run returned %v, want the error of the listener", err)
+	}
+	if conn, err := memory.Dial(); err == nil {
+		_ = conn.Close()
+		t.Error("the listener is still open after Run returned")
+	}
+}
+
 func TestListenAndRun(t *testing.T) {
 	leaks(t)
 	config := Config{Authenticate: Tokens(callers())}

@@ -252,13 +252,19 @@ func (s *Server) Run(ctx context.Context, listener net.Listener) error {
 	served := make(chan error, 1)
 	go func() { served <- s.grpc.Serve(listener) }()
 	var failed error
+	serving := true
 	select {
 	case failed = <-served:
-		served <- nil
+		serving = false
 	case <-ctx.Done():
 	}
 	cut := s.stop()
-	<-served
+	if serving {
+		// After a stop gRPC returns nil, or ErrServerStopped if the stop came before it had begun.
+		if err := <-served; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			failed = err
+		}
+	}
 	switch {
 	case failed != nil:
 		return fmt.Errorf("serve: %w", failed)
