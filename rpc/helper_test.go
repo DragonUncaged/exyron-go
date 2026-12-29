@@ -151,11 +151,11 @@ type watched struct {
 	exyron.Storage
 
 	mu       sync.Mutex
-	made     map[string]int   // the calls, by the name of the method
-	failures []exyron.Failure // what Fail was called with
-	errs     map[string]error // what the calls of a method return in place of asking the store
-	lost     error            // what the calls return after the store did what they asked
-	late     bool             // Claim and ClaimWait take jobs only once their context is over
+	made     map[string]int              // the calls, by the name of the method
+	failures map[string][]exyron.Failure // what Fail was called with, by the ID of the job
+	errs     map[string]error            // what the calls of a method return in place of asking the store
+	lost     error                       // what the calls return after the store did what they asked
+	late     bool                        // Claim and ClaimWait take jobs only once their context is over
 }
 
 // begin counts a call, and returns the error that it is to return at once, if any.
@@ -212,11 +212,11 @@ func (w *watched) count(methods ...string) (n int) {
 	return n
 }
 
-// failed returns what Fail was called with so far.
-func (w *watched) failed() []exyron.Failure {
+// failed returns what Fail was called with so far for one job, in that order.
+func (w *watched) failed(id string) []exyron.Failure {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return slices.Clone(w.failures)
+	return slices.Clone(w.failures[id])
 }
 
 func (w *watched) claimsLate() bool {
@@ -256,7 +256,10 @@ func (w *watched) Fail(ctx context.Context, claim exyron.Claim, failure exyron.F
 		return err
 	}
 	w.mu.Lock()
-	w.failures = append(w.failures, failure)
+	if w.failures == nil {
+		w.failures = map[string][]exyron.Failure{}
+	}
+	w.failures[claim.Job.ID] = append(w.failures[claim.Job.ID], failure)
 	w.mu.Unlock()
 	return w.answer(w.Storage.Fail(ctx, claim, failure))
 }

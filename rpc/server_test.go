@@ -544,11 +544,13 @@ func TestHealth(t *testing.T) {
 	if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_NOT_SERVING {
 		t.Errorf("the health of the service for workers at a server without a store for them is %v, %v", response, err)
 	}
-	with := startWorkers(t, nil)
-	response, err = grpc_health_v1.NewHealthClient(with.conn).Check(as(within(t), "nobody"), request)
-	if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
-		t.Errorf("the health of the service for workers at a server with a store for them is %v, %v", response, err)
-	}
+	t.Run("a server with a store for workers", func(t *testing.T) {
+		with := startWorkers(t, nil)
+		response, err := grpc_health_v1.NewHealthClient(with.conn).Check(as(within(t), "nobody"), request)
+		if err != nil || response.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+			t.Errorf("the health of the service for workers at a server with a store for them is %v, %v", response, err)
+		}
+	})
 	// The health service needs the sign-in like every call.
 	_, err = health.Check(within(t), &grpc_health_v1.HealthCheckRequest{})
 	wantStatus(t, err, codes.Unauthenticated, queuev1.ErrorReason_ERROR_REASON_NOT_SIGNED_IN)

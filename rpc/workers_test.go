@@ -495,6 +495,10 @@ func TestSameRulesAsAWorkerOfTheLibrary(t *testing.T) {
 		"fails twice, then succeeds": exyron.BackoffFixed,
 	}
 
+	// The side of the server. It is started first, so that it looks for what is left of the test
+	// when the worker of the library has stopped.
+	b := startWorkers(t, nil)
+
 	// The side of the library.
 	local := memstore.New()
 	t.Cleanup(func() { _ = local.Close() })
@@ -515,10 +519,11 @@ func TestSameRulesAsAWorkerOfTheLibrary(t *testing.T) {
 			return json.RawMessage(`"done"`), nil
 		},
 	})
-	// The side of the server.
-	b := startWorkers(t, nil)
 
-	for name, script := range scripts {
+	// The same jobs for both sides. The worker of the library gets all of them at once, since it
+	// looks for jobs that are due only once a second.
+	jobs := map[string]*exyron.Job{}
+	for name := range scripts {
 		payload, err := json.Marshal(name)
 		if err != nil {
 			t.Fatal(err)
@@ -532,12 +537,18 @@ func TestSameRulesAsAWorkerOfTheLibrary(t *testing.T) {
 		if kind, ok := kinds[name]; ok {
 			job.Backoff = kind
 		}
-		toldBefore, sentBefore := len(told.failed()), len(b.remote.failed())
-		for _, store := range []exyron.Storage{local, b.store.Store} {
-			same := *job
-			if err := store.Enqueue(t.Context(), &same); err != nil {
-				t.Fatal(err)
-			}
+		jobs[name] = job
+		same := *job
+		if err := local.Enqueue(t.Context(), &same); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, script := range scripts {
+		job := jobs[name]
+		same := *job
+		if err := b.store.Store.Enqueue(t.Context(), &same); err != nil {
+			t.Fatal(err)
 		}
 
 		// The worker that only makes calls.
@@ -554,15 +565,16 @@ func TestSameRulesAsAWorkerOfTheLibrary(t *testing.T) {
 				break
 			}
 		}
-		var mine, theirs *exyron.Job
+		var mine *exyron.Job
 		waitFor(t, "the worker of the library has ended the job "+name, func() bool {
+			var err error
 			mine, err = local.Job(t.Context(), job.ID)
 			return err == nil && (mine.Status == exyron.StatusCompleted || mine.Status == exyron.StatusDead)
 		})
-		theirs = b.stored(job.ID)
+		theirs := b.stored(job.ID)
 
 		// What the stores were told after each run that failed.
-		library, server := told.failed()[toldBefore:], b.remote.failed()[sentBefore:]
+		library, server := told.failed(job.ID), b.remote.failed(job.ID)
 		if len(library) != len(server) {
 			t.Fatalf("%s: the store of the library was told of %d failures, and the one of the server of %d", name, len(library), len(server))
 		}
