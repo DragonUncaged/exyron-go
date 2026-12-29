@@ -153,4 +153,4 @@ To generate it yourself, install buf and the two generators in the versions that
 | `google.golang.org/grpc` | the server | Apache-2.0 |
 | `google.golang.org/protobuf` | the messages | BSD-3-Clause |
 
-The rest comes with these two: `golang.org/x/net`, `golang.org/x/sys` and `golang.org/x/text` (BSD-3-Clause), and `google.golang.org/genproto/googleapis/rpc` (Apache-2.0). The three of golang.org/x are in the versions that the other modules of this repository use, which are newer than the ones gRPC asks for.
+The rest comes with these two: `golang.org/x/net`, `golang.org/x/sys` and `golang.org/x/text` (BSD-3-Clause), and `google.golang.org/genproto/googleapis/rpc` (Apache-2.0). The three of golang.org/x are newer than the ones gRPC asks for: `golang.org/x/net` before v0.64.0 has two known faults, GO-2026-7051 and GO-2026-7052, in packages that gRPC imports.
