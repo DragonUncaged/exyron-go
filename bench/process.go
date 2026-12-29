@@ -140,7 +140,8 @@ type Machine struct {
 	// RedisCores lists those of Redis. It is empty if Redis is not a process of this machine.
 	RedisCores string `json:"redisCores,omitempty"`
 	// BesideRedis lists the cores that are other threads of the same cores of the processor as those of
-	// Redis. What runs on one of them slows Redis down, and is slowed down by it.
+	// Redis. Linux counts each thread as a core. What runs on one of them slows Redis down, and is slowed
+	// down by it.
 	BesideRedis string `json:"besideRedis,omitempty"`
 	Kernel      string `json:"kernel"`
 	Go          string `json:"go"`
@@ -308,7 +309,8 @@ func (m Machine) apart() bool {
 }
 
 // alone reports whether Redis also has for itself every core of the processor that it runs on: this
-// program and the workers may use none of the threads beside it.
+// program and the workers may use none of the threads beside it. Then no version can slow Redis down
+// more than the other by where its threads happen to run.
 func (m Machine) alone() bool {
 	ours, err := coreList(m.OurCores)
 	if err != nil || !m.apart() {
@@ -329,6 +331,18 @@ func (m Machine) alone() bool {
 	return true
 }
 
+// separate returns an error unless Redis is alone, which is what the flag -separate asks for.
+func (m Machine) separate() error {
+	switch {
+	case !m.apart():
+		return errors.New("-separate asks for cores that Redis has for itself, and it has none")
+	case !m.alone():
+		return fmt.Errorf("-separate asks that the workers and this program may not use the other threads of the cores of Redis (%s), "+
+			"and they may: %s", m.BesideRedis, m.OurCores)
+	}
+	return nil
+}
+
 // cores says who may use which cores, for the log and the table.
 func (m Machine) cores() string {
 	text := fmt.Sprintf("%d cores, of which the workers and this program may use %d (%s)", m.Cores, m.WorkerCores, m.OurCores)
@@ -340,7 +354,7 @@ func (m Machine) cores() string {
 	case m.BesideRedis == "":
 		return text + ", and Redis has others for itself (" + m.RedisCores + ")"
 	case m.alone():
-		return text + ", and Redis has others for itself (" + m.RedisCores + "), whose other threads nobody may use (" + m.BesideRedis + ")"
+		return text + ", and Redis has others for itself (" + m.RedisCores + "), whose other threads they may not use (" + m.BesideRedis + ")"
 	default:
 		return text + ", and Redis has others for itself (" + m.RedisCores + "), whose other threads they may use (" + m.BesideRedis + ")"
 	}

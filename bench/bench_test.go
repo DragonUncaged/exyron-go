@@ -219,6 +219,10 @@ func TestCores(t *testing.T) {
 		if got := m.cores(); got != c.want {
 			t.Errorf("the cores %q and %q for Redis are described as %q, want %q", c.ours, c.theirs, got, c.want)
 		}
+		// Without threads beside it, Redis is alone on cores that are apart.
+		if err := m.separate(); (err == nil) != c.apart {
+			t.Errorf("with the cores %q and %q for Redis, separate returned %v", c.ours, c.theirs, err)
+		}
 	}
 
 	// Two cores of the processor with two threads each, numbered in both ways that occur.
@@ -236,9 +240,9 @@ func TestCores(t *testing.T) {
 		{"a thread beside is ours", inPairs, "0-2", "3", "2", false, "4 cores, of which the workers and this program may use 3 (0-2), " +
 			"and Redis has others for itself (3), whose other threads they may use (2)"},
 		{"a thread beside is idle", inPairs, "0-1", "3", "2", true, "4 cores, of which the workers and this program may use 2 (0-1), " +
-			"and Redis has others for itself (3), whose other threads nobody may use (2)"},
+			"and Redis has others for itself (3), whose other threads they may not use (2)"},
 		{"numbered across", crossed, "0,2", "3", "1", true, "4 cores, of which the workers and this program may use 2 (0,2), " +
-			"and Redis has others for itself (3), whose other threads nobody may use (1)"},
+			"and Redis has others for itself (3), whose other threads they may not use (1)"},
 		{"numbered across, and ours", crossed, "0-2", "3", "1", false, "4 cores, of which the workers and this program may use 3 (0-2), " +
 			"and Redis has others for itself (3), whose other threads they may use (1)"},
 		{"a whole core", inPairs, "0-1", "2-3", "", true, "4 cores, of which the workers and this program may use 2 (0-1), " +
@@ -263,6 +267,9 @@ func TestCores(t *testing.T) {
 		m := Machine{Cores: 4, OurCores: c.ours, WorkerCores: len(ours), RedisCores: c.theirs, BesideRedis: listOf(beside)}
 		if got := m.alone(); got != c.alone {
 			t.Errorf("%s: alone is %v", c.name, got)
+		}
+		if err := m.separate(); (err == nil) != c.alone {
+			t.Errorf("%s: separate returned %v", c.name, err)
 		}
 		if got := m.cores(); got != c.want {
 			t.Errorf("%s: described as %q, want %q", c.name, got, c.want)
@@ -301,34 +308,27 @@ func TestParseUsage(t *testing.T) {
 	}
 }
 
-func TestParseLoop(t *testing.T) {
-	const info = "# Stats\r\ntotal_connections_received:7\r\ntotal_net_input_bytes:5000\r\ntotal_net_output_bytes:9000\r\n" +
-		"total_reads_processed:300\r\ntotal_writes_processed:280\r\neventloop_cycles:250\r\neventloop_duration_sum:4000\r\n" +
-		"eventloop_duration_cmd_sum:3000\r\n"
-	got, err := parseLoop(info)
-	if want := (loop{cycles: 250, awake: 4000, reads: 300, writes: 280, in: 5000, out: 9000}); err != nil || got != want {
-		t.Errorf("parseLoop returned %+v and %v, want %+v", got, err, want)
+func TestReads(t *testing.T) {
+	const info = "# Stats\r\ntotal_connections_received:7\r\ntotal_reads_processed:300\r\ntotal_writes_processed:280\r\n"
+	if got, err := parseReads(info); err != nil || got != 300 {
+		t.Errorf("parseReads returned %v and %v, want 300 and no error", got, err)
 	}
-	for _, name := range []string{
-		"eventloop_cycles", "eventloop_duration_sum", "total_reads_processed", "total_writes_processed",
-		"total_net_input_bytes", "total_net_output_bytes",
+	for name, spoiled := range map[string]string{
+		"no reads":       strings.Replace(info, "total_reads_processed", "total_reads_other", 1),
+		"reads in words": strings.Replace(info, "processed:300", "processed:many", 1),
 	} {
-		if _, err := parseLoop(strings.Replace(info, name+":", name+"_other:", 1)); err == nil {
-			t.Errorf("without %s there is no error", name)
+		if got, err := parseReads(spoiled); err == nil {
+			t.Errorf("%s: parseReads returned %v and no error", name, got)
 		}
 	}
-}
 
-func TestLoopForEachJob(t *testing.T) {
-	// 1,000 jobs, and 10 commands of this program. Redis found 4 scripts in each read of the workers.
-	before := usage{asked: 5, scripts: 100, loop: loop{cycles: 50, awake: 1000, reads: 60, writes: 70, in: 2000, out: 3000}}
-	after := usage{asked: 15, scripts: 1100, loop: loop{cycles: 310, awake: 21000, reads: 320, writes: 580, in: 302000, out: 503000}}
-	var run Run
-	run.loop(before, after, 1000)
-	want := Run{Cycles: 0.25, AwakeMicroseconds: 20, Reads: 0.25, Writes: 0.5, BytesIn: 300, BytesOut: 500, Together: 4}
-	if run.Cycles != want.Cycles || run.AwakeMicroseconds != want.AwakeMicroseconds || run.Reads != want.Reads ||
-		run.Writes != want.Writes || run.BytesIn != want.BytesIn || run.BytesOut != want.BytesOut || run.Together != want.Together {
-		t.Errorf("the loop for each job is %+v, want %+v", run, want)
+	// 1,000 calls of a script. Redis read 260 times, and 10 of those were commands of this program.
+	before := usage{asked: 5, scripts: 100, reads: 60}
+	if got := callsInARead(before, usage{asked: 15, scripts: 1100, reads: 320}); got != 4 {
+		t.Errorf("callsInARead returned %v, want 4", got)
+	}
+	if got := callsInARead(before, usage{asked: 15, scripts: 1100, reads: 70}); got != 0 {
+		t.Errorf("callsInARead returned %v without a read for the workers, want 0", got)
 	}
 }
 
@@ -354,15 +354,10 @@ func TestBusyTime(t *testing.T) {
 	start := time.Unix(1_700_000_000, 0)
 	before := usage{at: start, busy: map[int]int64{0: 10, 1: 10, 2: 10, 3: 10}}
 	after := usage{at: start.Add(2 * time.Second), busy: map[int]int64{0: 10, 1: 60, 2: 110, 3: 210}}
-	shares, beside := busyShares(before, after, "2")
-	if want := map[int]float64{0: 0, 1: 0.25, 2: 0.5, 3: 1}; !maps.Equal(shares, want) || beside != 0.5 {
-		t.Errorf("busyShares returned %v and %v, want %v and 0.5", shares, beside, want)
-	}
-	if _, beside := busyShares(before, after, "1-2"); beside != 0.375 {
-		t.Errorf("the mean of the cores 1 and 2 is %v, want 0.375", beside)
-	}
-	if _, beside := busyShares(before, after, ""); beside != 0 {
-		t.Errorf("the mean of no cores is %v, want 0", beside)
+	for cores, want := range map[string]float64{"0": 0, "2": 0.5, "3": 1, "1-2": 0.375, "": 0} {
+		if got := busyShare(before, after, cores); got != want {
+			t.Errorf("the cores %q were busy for %v of the time, want %v", cores, got, want)
+		}
 	}
 }
 
@@ -392,16 +387,20 @@ func TestJudges(t *testing.T) {
 	}
 }
 
-// complete returns results in which nothing is missing.
+// complete returns results in which nothing is missing. Something else ran beside Redis in one run.
 func complete() Results {
-	r := Results{Machine: Machine{Cores: 4, OurCores: "0-2", WorkerCores: 3, RedisCores: "3"}}
+	r := Results{Machine: Machine{Cores: 4, OurCores: "0-1", WorkerCores: 2, RedisCores: "3", BesideRedis: "2"}}
 	for i := range rounds {
 		round := Round{Load: "0.50 0.40 0.30 1/200 4242"}
 		for _, m := range measures() {
 			for _, v := range inTurn(m.versions, i) {
+				beside := 0.02
+				if i == 1 && m.name == nothing100 && v == inGo {
+					beside = 0.3
+				}
 				round.Runs = append(round.Runs, Run{
 					Measure: m.name, Version: v, JobsPerSecond: 1000, WorkerMicroseconds: 20, RedisMicroseconds: 10,
-					ScriptMicroseconds: 6, Scripts: 1,
+					ScriptMicroseconds: 6, Scripts: 1, Together: 4, BesideRedis: beside,
 					Memory: []Memory{{Resident: 10e6, Highest: 12e6}}, Median: 0.2, P99: 0.9,
 					Allocations: &Allocations{Add: 20, Claim: 10, Complete: 10, CompleteAndClaim: 15},
 				})
@@ -421,14 +420,25 @@ func TestTable(t *testing.T) {
 		"| Jobs a second, doing nothing, 1 at once | 1000 (1000 to 1000) | 1000 (1000 to 1000) | 1.00 (1.00 to 1.00) | not below Node | met |",
 		"| Allocations for each job in the store | 40.0 (40.0 to 40.0) |  |  | 45 or fewer | met |",
 		"| The same, completed with the claim of the next job | 35.0 (35.0 to 35.0) |  |  |  |  |",
-		"| Measure | Version | Worker | Redis | Inside the scripts | Calls |",
-		"| hash at 10 | Node, a process for each core | 20.0 (20.0 to 20.0) | 10.0 (10.0 to 10.0) | 6.0 (6.0 to 6.0) | 1.00 (1.00 to 1.00) |",
-		"| cannot be answered with 3 cores for the workers |",
-		"- 4 cores, of which the workers and this program may use 3 (0-2), and Redis has others for itself (3)\n",
+		"| Measure | Version | Worker | Redis | Inside the scripts | Calls | Calls in a read |",
+		"| hash at 10 | Node, a process for each core | 20.0 (20.0 to 20.0) | 10.0 (10.0 to 10.0) | 6.0 (6.0 to 6.0) | " +
+			"1.00 (1.00 to 1.00) | 4.00 (4.00 to 4.00) |",
+		"| cannot be answered with 2 cores for the workers |",
+		"- 4 cores, of which the workers and this program may use 2 (0-1), and Redis has others for itself (3), " +
+			"whose other threads they may not use (2)\n" +
+			"- the threads beside Redis (2) were busy for 2.0% of the time in the median of the runs, " +
+			"and for 30.0% at most, in nothing at 100 with Go in round 2\n",
 	} {
 		if !strings.Contains(table, want) {
 			t.Errorf("the table lacks %q:\n%s", want, table)
 		}
+	}
+
+	// A machine whose cores have one thread each has nothing beside Redis to tell of.
+	plain := complete()
+	plain.Machine.BesideRedis = ""
+	if table, err = plain.table(); err != nil || strings.Contains(table, "beside Redis") {
+		t.Errorf("without threads beside Redis the table is this, with the error %v:\n%s", err, table)
 	}
 }
 
@@ -438,6 +448,7 @@ func TestMissingValues(t *testing.T) {
 		"a run is gone":  func(r *Results) { r.Rounds[2].Runs = r.Rounds[2].Runs[1:] },
 		"a run is twice": func(r *Results) { r.Rounds[2].Runs = append(r.Rounds[2].Runs, r.Rounds[2].Runs[0]) },
 		"a zero":         func(r *Results) { r.Rounds[4].Runs[0].JobsPerSecond = 0 },
+		"no reads":       func(r *Results) { r.Rounds[3].Runs[0].Together = 0 },
 		"no number":      func(r *Results) { r.Rounds[4].Runs[0].JobsPerSecond = math.NaN() },
 		"no allocations": func(r *Results) { r.Rounds[1].Runs[len(r.Rounds[1].Runs)-1].Allocations = nil },
 	} {

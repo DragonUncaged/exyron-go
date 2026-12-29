@@ -22,7 +22,7 @@ jobs:
   bench:
     name: Go against Node
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 30
     env:
       # An address and not a name, which one version could look up in another way than the other
       EXYRON_REDIS_URL: redis://127.0.0.1:6390
@@ -57,17 +57,13 @@ jobs:
           corepack pnpm --filter @exyron/core run build
           corepack pnpm --filter @exyron/backend-redis run build
       - name: Share out the cores
-        # Redis runs its scripts on one core, and is slower when the cores beside it are busy. So it gets
-        # the last core for itself, and all that measures or is measured gets others. Linux counts each
-        # thread of a core of the processor as a core, and two threads of one slow each other down. So
-        # there are two layouts: one in which the others may use the threads beside Redis, and one in
-        # which nobody may.
+        # Redis runs its scripts on one core, and is slower when the cores beside it are busy. Linux counts
+        # each thread of a core of the processor as a core, and two threads of one slow each other down
+        # most of all. So Redis gets the last core, the other threads of the same core of the processor
+        # stay idle, and all that measures or is measured gets the rest. Which threads belong together is
+        # read from Linux and not taken from their numbers.
         run: |
           cores=$(nproc)
-          if [ "$cores" -lt 4 ]; then
-            echo "::error::This machine has $cores cores, and the measurement needs 4: one for Redis and the others for the workers."
-            exit 1
-          fi
           lscpu --extended
           redis=$((cores - 1))
           # The threads of the core of Redis, itself among them, as Linux lists them: "2-3" or "1,3"
@@ -76,24 +72,18 @@ jobs:
           for part in ${threads//,/ }; do
             same+="$(seq -s ' ' "${part%-*}" "${part#*-}") "
           done
-          beside=()
-          apart=()
+          ours=()
           for core in $(seq 0 $((cores - 1))); do
-            if [ "$core" -eq "$redis" ]; then continue; fi
-            beside+=("$core")
-            if [[ $same != *" $core "* ]]; then apart+=("$core"); fi
+            if [[ $same != *" $core "* ]]; then ours+=("$core"); fi
           done
-          if [ "${#apart[@]}" -lt 2 ]; then
-            echo "::error::Only ${#apart[@]} cores are no thread of the core of Redis ($threads), and the workers need 2."
+          if [ "${#ours[@]}" -lt 2 ]; then
+            echo "::error::Of $cores cores, ${#ours[@]} are no thread of the core of Redis ($threads), and the workers need 2."
             exit 1
           fi
           join() { local IFS=,; echo "$*"; }
-          {
-            echo "REDIS_CORES=$redis"
-            echo "BESIDE_CORES=$(join "${beside[@]}")"
-            echo "APART_CORES=$(join "${apart[@]}")"
-          } >> "$GITHUB_ENV"
-          echo "Redis gets the core $redis, whose threads are $threads. The others get $(join "${beside[@]}") in one layout and $(join "${apart[@]}") in the other."
+          echo "REDIS_CORES=$redis" >> "$GITHUB_ENV"
+          echo "OUR_CORES=$(join "${ours[@]}")" >> "$GITHUB_ENV"
+          echo "Redis gets the core $redis, whose threads are $threads. The workers and the measuring program get $(join "${ours[@]}")."
       - name: Start Redis
         # On the network of the machine, without a proxy in between, and without saving to disk
         run: |
@@ -105,33 +95,14 @@ jobs:
         run: go -C bench build -o "$RUNNER_TEMP/bench" .
       - name: Measure
         working-directory: bench
-        # A process passes its cores on to those that it starts, so the workers have the same ones. Both
-        # layouts are measured twice and in turn, because the machine does not stay the same for long.
-        run: |
-          for pass in 1 2; do
-            echo "::group::Pass $pass with the threads beside Redis in use"
-            taskset --cpu-list "$BESIDE_CORES" "$RUNNER_TEMP/bench" -results "$RUNNER_TEMP/results/beside-$pass"
-            echo "::endgroup::"
-            echo "::group::Pass $pass with the threads beside Redis left idle"
-            taskset --cpu-list "$APART_CORES" "$RUNNER_TEMP/bench" -separate -results "$RUNNER_TEMP/results/apart-$pass"
-            echo "::endgroup::"
-          done
-      - name: Show the tables
-        run: |
-          for pass in 1 2; do
-            for layout in beside apart; do
-              {
-                echo "## Pass $pass, $layout"
-                echo
-                cat "$RUNNER_TEMP/results/$layout-$pass/table.md"
-                echo
-              } >> "$GITHUB_STEP_SUMMARY"
-            done
-          done
+        # A process passes its cores on to those that it starts, so the workers have the same ones.
+        run: taskset --cpu-list "$OUR_CORES" "$RUNNER_TEMP/bench" -separate -results "$RUNNER_TEMP/results"
+      - name: Show the table
+        run: cat "$RUNNER_TEMP/results/table.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Take profiles of the Go version
         working-directory: bench
         run: |
-          taskset --cpu-list "$APART_CORES" "$RUNNER_TEMP/bench" -separate -profiles "$RUNNER_TEMP/results/profiles"
+          taskset --cpu-list "$OUR_CORES" "$RUNNER_TEMP/bench" -separate -profiles "$RUNNER_TEMP/results/profiles"
           cd "$RUNNER_TEMP/results/profiles"
           for file in *.cpu; do
             echo "::group::$file"

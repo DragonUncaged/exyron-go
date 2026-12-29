@@ -141,7 +141,7 @@ type usage struct {
 	redis      float64       // processor time in seconds
 	scripts    int64         // calls
 	scriptTime int64         // microseconds that Redis spent inside the scripts
-	loop       loop
+	reads      int64         // of Redis from a connection, each with all the commands that had come
 	asked      int64         // commands of this program, see area
 	busy       map[int]int64 // hundredths of a second for which each core of the machine was busy
 }
@@ -165,122 +165,19 @@ func (a *area) usage(ctx context.Context, g *group) (u usage, err error) {
 	if u.redis, u.scripts, u.scriptTime, err = parseUsage(info); err != nil {
 		return u, err
 	}
-	u.loop, err = parseLoop(info)
+	u.reads, err = parseReads(info)
 	return u, err
 }
 
-// loop is what Redis counts about the loop in which it waits for its connections, reads the commands
-// that have come, runs them and writes the answers.
-type loop struct {
-	cycles  int64
-	awake   int64 // microseconds from the end of a wait to the start of the next one
-	reads   int64 // from a connection, each with all the commands that had come
-	writes  int64 // to a connection
-	in, out int64 // bytes
-}
-
-// parseLoop reads what INFO says about the loop.
-func parseLoop(info string) (l loop, err error) {
-	for name, to := range map[string]*int64{
-		"eventloop_cycles":       &l.cycles,
-		"eventloop_duration_sum": &l.awake,
-		"total_reads_processed":  &l.reads,
-		"total_writes_processed": &l.writes,
-		"total_net_input_bytes":  &l.in,
-		"total_net_output_bytes": &l.out,
-	} {
-		if *to, err = strconv.ParseInt(valueOf(info, name), 10, 64); err != nil {
-			return l, fmt.Errorf("the server does not tell its %s; Redis 7.0 or later is needed: %w", name, err)
-		}
-	}
-	return l, nil
-}
-
-// Stored is what a queue and one of its jobs look like in Redis at a moment while a worker is busy.
-// The two versions run the same scripts, which cost more or less with what they find.
-type Stored struct {
-	Active      int64  `json:"active"` // jobs that are handed out
-	Ready       int64  `json:"ready"`  // jobs that wait
-	ActiveAs    string `json:"activeAs"`
-	ReadyAs     string `json:"readyAs"`
-	JobAs       string `json:"jobAs"`  // how Redis keeps the job that was handed out first
-	Fields      int    `json:"fields"` // of that job
-	Bytes       int    `json:"bytes"`  // of their names and values
-	Subscribers int64  `json:"subscribers"`
-}
-
-// look reads what is stored. It asks a few questions once, which is nothing beside the jobs of a run.
-func (a *area) look(ctx context.Context) (*Stored, error) {
-	q := a.prefix + ":" + work.Name
-	b := a.redis.B()
-	replies := a.redis.DoMulti(ctx,
-		b.Zcard().Key(q+":active").Build(),
-		b.Llen().Key(q+":ready").Build(),
-		b.ObjectEncoding().Key(q+":active").Build(),
-		b.ObjectEncoding().Key(q+":ready").Build(),
-		b.Arbitrary("ZRANGE").Keys(q+":active").Args("0", "0").Build(),
-		b.PubsubNumsub().Channel(q+":events").Build(),
-	)
-	s := &Stored{}
-	var err error
-	if s.Active, err = replies[0].AsInt64(); err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
-	}
-	if s.Ready, err = replies[1].AsInt64(); err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
-	}
-	if s.ActiveAs, err = textOf(replies[2]); err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
-	}
-	if s.ReadyAs, err = textOf(replies[3]); err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
-	}
-	first, err := replies[4].AsStrSlice()
+// parseReads reads how often Redis has read from a connection. It takes all the commands that have come
+// in one read, so calls that a worker sends together cost it less.
+func parseReads(info string) (int64, error) {
+	const name = "total_reads_processed"
+	reads, err := strconv.ParseInt(valueOf(info, name), 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
+		return 0, fmt.Errorf("the server does not tell its %s: %w", name, err)
 	}
-	listeners, err := replies[5].ToArray()
-	if err == nil && len(listeners) != 2 {
-		err = fmt.Errorf("there are %d answers about the subscribers of one channel", len(listeners))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
-	}
-	if s.Subscribers, err = listeners[1].AsInt64(); err != nil {
-		return nil, fmt.Errorf("look at the queue: %w", err)
-	}
-	if len(first) == 0 {
-		return s, nil // No job is handed out at this moment.
-	}
-	job := a.prefix + ":job:" + first[0]
-	replies = a.redis.DoMulti(ctx, b.ObjectEncoding().Key(job).Build(), b.Hgetall().Key(job).Build())
-	if s.JobAs, err = textOf(replies[0]); err != nil {
-		return nil, fmt.Errorf("look at a job: %w", err)
-	}
-	fields, err := replies[1].AsStrMap()
-	if err != nil {
-		return nil, fmt.Errorf("look at a job: %w", err)
-	}
-	s.Fields = len(fields)
-	for name, value := range fields {
-		s.Bytes += len(name) + len(value)
-	}
-	return s, nil
-}
-
-// textOf returns a reply that is a text, and nothing where Redis has nothing to say.
-func textOf(reply rueidis.RedisResult) (string, error) {
-	text, err := reply.ToString()
-	if rueidis.IsRedisNil(err) {
-		return "", nil
-	}
-	return text, err
-}
-
-// String returns a part of a line for the log.
-func (s Stored) String() string {
-	return fmt.Sprintf("%d jobs handed out (%s) and %d waiting (%s), a job with %d fields of %d bytes (%s), %d subscribers",
-		s.Active, s.ActiveAs, s.Ready, s.ReadyAs, s.Fields, s.Bytes, s.JobAs, s.Subscribers)
+	return reads, nil
 }
 
 // parseUsage reads the processor time of Redis in seconds, how many scripts it has run, and for how
