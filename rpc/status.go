@@ -82,7 +82,8 @@ func notAllowed(format string, args ...any) error {
 }
 
 // notFound is the status for a job that the store does not have, and just the same for a job in
-// a queue that the caller may not use, so that a caller cannot find out which IDs are taken.
+// a queue that the caller may not use, so that a caller cannot find out by reading which IDs are
+// taken. Adding a job still tells it: see the package documentation.
 func notFound(id string) error {
 	detail := &queuev1.ErrorDetail{Reason: queuev1.ErrorReason_ERROR_REASON_JOB_NOT_FOUND}
 	if id != "" {

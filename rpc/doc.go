@@ -33,7 +33,14 @@
 // A caller adds a job only to a queue that it may use, and only if it may add jobs. It reads and
 // awaits a job only in a queue that it may use. A job in another queue looks to it exactly like
 // one that does not exist: the same status, text and detail. If the answer were PERMISSION_DENIED,
-// a caller could find out which IDs are taken, and so whether a job of another program is there.
+// a caller could find out by reading which IDs are taken, and so whether a job of another program
+// is there.
+//
+// A caller that may add jobs can still learn that an ID is taken. All queues of a store share
+// their IDs, so adding a job returns ALREADY_EXISTS for an ID that a job has in any queue, also in
+// one that this caller may not use. It learns nothing else about that job. Where it matters that
+// others cannot learn of a job, add it without an ID, so that one is made for it, or give it an
+// ID that cannot be guessed.
 //
 // [Tokens] signs callers in by a token each, and [ClientCertificate] gives an Authenticator of
 // your own the certificate of the caller. Compare tokens with [SameToken].

@@ -162,7 +162,7 @@ if err != nil {
 log.Fatal(server.ListenAndRun(ctx, ":50051"))
 ```
 
-- **It does not run without sign-in.** A function of yours says who a caller is, which queues it may use and whether it may add jobs. `rpc.Tokens` does that for callers with a token each. A job in a queue that a caller may not use looks to it like a job that does not exist.
+- **It does not run without sign-in.** A function of yours says who a caller is, which queues it may use and whether it may add jobs. `rpc.Tokens` does that for callers with a token each. A caller that reads or awaits a job in a queue that it may not use is told that there is no such job.
 - **Without TLS it runs only on a loopback address or a Unix socket**, unless you say that something in front of it does the encryption.
 - **It limits** the size of a request, the jobs of one batch, and the calls that wait at the same time.
 - **A status says what happened in a form for programs**, not only as text: which field of a job was refused, that an id is taken, the stored error of a job that failed.

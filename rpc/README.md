@@ -68,7 +68,9 @@ The zero value may do nothing. The rules, which hold for every method and are te
 
 - A caller that is not signed in gets `UNAUTHENTICATED`. That includes the health service, reflection, and methods that the server does not have, so that a stranger cannot find out what it serves.
 - `Enqueue`, `EnqueueBatch` and `Call` need `CanEnqueue` and the queue of every job. Otherwise they return `PERMISSION_DENIED` and add nothing.
-- `AwaitJob` and `GetJob` need the queue of the job. **A job in another queue looks exactly like a job that does not exist:** `NOT_FOUND`, with the same text and detail. If it were `PERMISSION_DENIED`, a caller could find out which ids are taken, and so whether another program has a certain job.
+- `AwaitJob` and `GetJob` need the queue of the job. **A job in another queue looks exactly like a job that does not exist:** `NOT_FOUND`, with the same text and detail. If it were `PERMISSION_DENIED`, a caller could find out by reading which ids are taken, and so whether another program has a certain job.
+
+**A caller that may add jobs can still learn that an id is taken.** All queues of a store share their ids. So `Enqueue`, `EnqueueBatch` and `Call` return `ALREADY_EXISTS` for an id that a job has in any queue, also in one that this caller may not use. It learns nothing else about that job. Where it matters that others cannot learn of a job, add it without an id, so that one is made for it, or give it an id that cannot be guessed.
 
 `rpc.Tokens` signs callers in by a token each. For anything else write an `Authenticator`: `rpc.BearerToken` reads the token of the caller, `rpc.SameToken` compares two tokens in a time that does not tell where they differ, and `rpc.ClientCertificate` gives the certificate of a caller that mutual TLS has checked. An error means that the caller is not let in, and its text is not sent to the caller.
 
