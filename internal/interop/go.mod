@@ -3,8 +3,8 @@ module github.com/DragonUncaged/exyron-go/internal/interop
 go 1.26.0
 
 require (
-	github.com/DragonUncaged/exyron-go v0.0.0
-	github.com/DragonUncaged/exyron-go/redisstore v0.0.0
+	github.com/DragonUncaged/exyron-go v0.1.0
+	github.com/DragonUncaged/exyron-go/redisstore v0.1.0
 	github.com/redis/rueidis v1.0.81
 )
 
