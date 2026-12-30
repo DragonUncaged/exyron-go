@@ -63,7 +63,7 @@ go get github.com/DragonUncaged/exyron-go/redisstore@latest # the store for Redi
 go get github.com/DragonUncaged/exyron-go/rpc@latest        # the gRPC server
 ```
 
-**All that you use belong at the same version.** They are released together, and `redisstore` uses internal packages of the library, so it may not compile with another version of it. `rpc` uses only what every program can use, but that can change too while the version starts with v0. To raise them, name them all in one command:
+**All the modules that you use belong at the same version.** They are released together, and `redisstore` uses internal packages of the library, so it may not compile with another version of it. `rpc` uses only what every program can use, but that can change too while the version starts with v0. To raise them, name them all in one command:
 
 ```sh
 go get github.com/DragonUncaged/exyron-go@latest github.com/DragonUncaged/exyron-go/redisstore@latest github.com/DragonUncaged/exyron-go/rpc@latest
