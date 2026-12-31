@@ -146,6 +146,47 @@ jobs:
           path: rpc/queuev1/*.pb.go
           if-no-files-found: error
 
+  # What a stranger does: get the three modules by their version, outside this checkout. The version
+  # is the one that rpc/go.mod asks for. This commit gets its tags here and nowhere else, and Go
+  # fetches our modules from this checkout. release.yml does the same with the public modules.
+  install:
+    name: Install from outside
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:8.12.2@sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71
+        ports: ['6390:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 1s --health-timeout 3s --health-retries 30
+    env:
+      EXYRON_REDIS_URL: redis://localhost:6390
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The oldest version that the readme promises
+          go-version: '1.26'
+          check-latest: true
+          cache: false
+      - name: Tag this commit in this checkout
+        run: |
+          version="$(go -C rpc mod edit -json | jq -er '.Require[] | select(.Path == "github.com/DragonUncaged/exyron-go").Version')"
+          for tag in "$version" "redisstore/$version" "rpc/$version"; do git tag --force "$tag"; done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install, build and run
+        env:
+          # Our modules come from Git, without the public proxy and the checksum database. Git takes
+          # this folder for their address and may not use the network.
+          GOPRIVATE: github.com/DragonUncaged
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: url.${{ github.workspace }}.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/DragonUncaged/exyron-go
+          GIT_CONFIG_KEY_1: protocol.https.allow
+          GIT_CONFIG_VALUE_1: never
+        run: bash .github/install/check.sh "$VERSION"
+
   fuzz:
     name: Fuzz for 30 seconds
     runs-on: ubuntu-24.04

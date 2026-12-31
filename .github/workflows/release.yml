@@ -1,0 +1,46 @@
+name: Release
+
+# Installs a version that was just published, as anybody would. A version has three tags on one
+# commit, for example v0.1.0, redisstore/v0.1.0 and rpc/v0.1.0. They are pushed in this order, so
+# that all three exist when this starts. The job install in ci.yml runs the same script before.
+on:
+  push:
+    tags: ['rpc/v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  install:
+    name: Install the published version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      redis:
+        # The newest Redis of ci.yml
+        image: redis:8.12.2@sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71
+        ports: ['6390:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 1s --health-timeout 3s --health-retries 30
+    env:
+      EXYRON_REDIS_URL: redis://localhost:6390
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The oldest version that the readme promises
+          go-version: '1.26'
+          check-latest: true
+          cache: false
+      - name: Install, build and run
+        env:
+          # The public proxy and nothing else, with the checksum database that Go uses by itself
+          GOPROXY: https://proxy.golang.org
+          # The proxy can need a moment for a new tag: 20 tries for each module are about 5 minutes.
+          TRIES: 20
+        run: bash .github/install/check.sh "${GITHUB_REF_NAME#rpc/}"

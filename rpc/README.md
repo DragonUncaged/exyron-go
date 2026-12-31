@@ -6,7 +6,7 @@ The first part stands on an `exyron.Client` and the second on the store itself, 
 
 **Not there yet:** a stream on which a worker gets its jobs as they arrive (a worker asks with single calls), and a test with a caller or a worker that is not written in Go. [What is missing for workers](#what-is-missing-for-workers) has the rest.
 
-It is a module of its own, so that only programs that use it need gRPC.
+It is a module of its own, so that only programs that use it need gRPC. [Installing](../README.md#installing) says how to get it, and why it belongs at the same version as the library.
 
 ## Starting a server
 

@@ -53,9 +53,27 @@ func main() {
 }
 ```
 
+## Installing
+
+You need Go 1.26 or later. The library, the store for Redis and the gRPC server are three modules, so that a program gets only the drivers that it uses:
+
+```sh
+go get github.com/DragonUncaged/exyron-go@latest            # the library, with a store in memory
+go get github.com/DragonUncaged/exyron-go/redisstore@latest # the store for Redis
+go get github.com/DragonUncaged/exyron-go/rpc@latest        # the gRPC server
+```
+
+**All the modules that you use belong at the same version.** They are released together, and `redisstore` uses internal packages of the library, so it may not compile with another version of it. `rpc` uses only what every program can use, but that can change too while the version starts with v0. To raise them, name them all in one command:
+
+```sh
+go get github.com/DragonUncaged/exyron-go@latest github.com/DragonUncaged/exyron-go/redisstore@latest github.com/DragonUncaged/exyron-go/rpc@latest
+```
+
+Leave out a module that you do not use.
+
 ## What does not exist yet
 
-This is early work and nothing is released. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
+v0.1.0 is the first release: the library, the store for Redis and the gRPC server. A version that starts with v0 makes no promise to stay as it is, so the next one can change how the library is used. On Redis it shares queues with the Node version of Exyron, so a job added from one can be run by the other. Still missing:
 
 - **A store for PostgreSQL or SQLite.** There is one for Redis, and one that keeps its jobs in memory, for tests.
 - **Workers in other languages.** A program in any language can add jobs, wait for their results and run jobs over gRPC, see [Other languages](#other-languages). A worker asks for its jobs with single calls: the stream on which they arrive by themselves is missing, and so is a test with a worker that is not written in Go.
@@ -208,6 +226,8 @@ The test of Go and Node on one queue is in `internal/interop` and takes about tw
 ```sh
 EXYRON_NODE_PROJECT=<path to the Node project> EXYRON_REDIS_URL=redis://localhost:6390 go -C internal/interop test -race ./...
 ```
+
+`.github/install/check.sh` installs the three modules in a new module outside the checkout, as a program that uses them does, and runs programs with them. CI runs it for each change with the modules of that change, and again with the published ones after a release.
 
 ## The storage format
 

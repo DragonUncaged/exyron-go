@@ -1,5 +1,5 @@
-// Package exyron will be a job queue that shares its queues with the Node
-// version of Exyron: a job added by one can be run by the other.
+// Package exyron is a job queue that shares its queues with the Node version of
+// Exyron: a job added by one can be run by the other.
 //
 // What exists is
 //
