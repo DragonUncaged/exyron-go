@@ -58,5 +58,6 @@ func run(ctx context.Context, address string) error {
 	if err != nil {
 		return err
 	}
+	log.Println("starting on", address)
 	return server.ListenAndRun(ctx, address)
 }

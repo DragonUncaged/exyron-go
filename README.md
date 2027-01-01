@@ -97,7 +97,7 @@ defer store.Close()
 
 Now the client and the worker can be two programs. Both need the same Redis, the same prefix and the task `SendMail`. [examples/mail](examples/mail) has them ready to run.
 
-## What you do next
+## Next steps
 
 **Set options**, for a task or for a single job:
 
