@@ -1,8 +1,8 @@
-// Package engine decides what happens to a job after a run. It does no work of its
+// Package nextrun decides what happens to a job after a run. It does no work of its
 // own and knows no store, so that every kind of worker follows the same rules.
 //
 // The root package imports it, so it cannot import the root package.
-package engine
+package nextrun
 
 import (
 	"errors"
