@@ -57,6 +57,16 @@ jobs:
         run: for module in $MODULES; do go -C "$module" vet ./...; done
       - name: Test
         run: for module in $MODULES; do go -C "$module" test -race ./...; done
+      # Once more on their own, so that this log shows what each program printed
+      - name: Run the examples
+        run: |
+          go -C examples test -v -count=1 ./... | tee "$RUNNER_TEMP/examples.txt"
+          for name in Mail Call GRPCServer; do
+            if ! grep -qF -- "--- PASS: TestExamples/$name (" "$RUNNER_TEMP/examples.txt"; then
+              echo "::error::The example $name was skipped or is missing"
+              exit 1
+            fi
+          done
 
   check:
     name: Lint, vulnerabilities, tidy

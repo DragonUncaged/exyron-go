@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DragonUncaged/exyron-go/internal/engine"
+	"github.com/DragonUncaged/exyron-go/internal/nextrun"
 )
 
 // ErrJobTimeout is the error of a run that took longer than the job's Timeout. The
@@ -19,7 +19,7 @@ func Permanent(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &engine.PermanentError{Err: err}
+	return &nextrun.PermanentError{Err: err}
 }
 
 // RetryAfter asks for another run after d, in place of the job's backoff. It works
@@ -31,7 +31,7 @@ func Permanent(err error) error {
 // The text of err is stored as the job's error. With a nil err nothing is stored,
 // and the job keeps the error it had.
 func RetryAfter(d time.Duration, err error) error {
-	return &engine.RetryError{After: d, Err: err}
+	return &nextrun.RetryError{After: d, Err: err}
 }
 
 // FailureAfter returns what becomes of a job after a run that failed with err, by the rules that

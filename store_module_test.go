@@ -7,34 +7,34 @@ import (
 	"testing"
 )
 
-// Each store will be a module of its own beside this one. This is what such a module
-// does with the packages here, the internal ones included.
+// A store that needs a driver is a module of its own beside this one, as redisstore is. This is
+// what such a module can do with the packages here, the internal ones included.
 const storeModule = `package redisstore
 
 import (
 	"math/rand/v2"
 
 	exyron "github.com/DragonUncaged/exyron-go"
-	"github.com/DragonUncaged/exyron-go/internal/engine"
 	"github.com/DragonUncaged/exyron-go/internal/fault"
 	"github.com/DragonUncaged/exyron-go/internal/format"
+	"github.com/DragonUncaged/exyron-go/internal/nextrun"
 )
 
 func Lost(id string) error { return fault.New(exyron.ErrClaimLost, "%q", id) }
 
 func Add(name string) ([]string, error) { return format.Encode(exyron.NewJob(name, []byte("null"))) }
 
-func Run(reply []string, handler func(*exyron.Job) error) (engine.Decision, error) {
+func Run(reply []string, handler func(*exyron.Job) error) (nextrun.Decision, error) {
 	claims, err := format.DecodeClaims(reply)
 	if err != nil || claims[0].Err != nil {
-		return engine.Decision{}, exyron.Permanent(claims[0].Err)
+		return nextrun.Decision{}, exyron.Permanent(claims[0].Err)
 	}
 	job := claims[0].Job
-	run := engine.Run{
+	run := nextrun.Run{
 		Attempt: job.Attempt, MaxAttempts: job.MaxAttempts, Backoff: string(job.Backoff),
 		BackoffBase: job.BackoffBase, BackoffCap: job.BackoffCap, BackoffJitter: job.BackoffJitter,
 	}
-	return engine.Decide(run, handler(job), rand.Float64), nil
+	return nextrun.Decide(run, handler(job), rand.Float64), nil
 }
 `
 
